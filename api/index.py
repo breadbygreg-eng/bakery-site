@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
+import html
 import os
 import json
+import re
 import urllib.request
 from flask import Flask, render_template, request, redirect, url_for
 import gspread
@@ -24,44 +26,125 @@ def get_sheet():
     client = gspread.authorize(creds)
     return client.open_by_key(os.environ.get('GOOGLE_SHEET_ID'))
 
+def get_settings_dict(sheet=None):
+    try:
+        sheet = sheet or get_sheet()
+        settings_sheet = sheet.worksheet("Settings")
+        data = settings_sheet.get_all_records()
+        return {item['Setting Name']: item['Value'] for item in data if item.get('Setting Name')}
+    except Exception as e:
+        print(f"Settings Error: {e}")
+        return {}
+
+def _parse_bake_dates(settings_dict):
+    bake_date_str = str(settings_dict.get('Next Bake Date', '01/01/2099')).strip()
+    bake_date_dt = None
+    for fmt in ["%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d"]:
+        try:
+            bake_date_dt = datetime.strptime(bake_date_str, fmt).replace(tzinfo=ZoneInfo('America/New_York'))
+            break
+        except ValueError:
+            continue
+
+    if not bake_date_dt:
+        bake_date_dt = datetime.now(ZoneInfo('America/New_York')) + timedelta(days=7)
+
+    deadline_dt = bake_date_dt - timedelta(days=2)
+    deadline_dt = deadline_dt.replace(hour=20, minute=0)
+    return bake_date_dt, deadline_dt, f"{deadline_dt.strftime('%B')} {deadline_dt.day} at 8:00 PM"
+
 def get_bake_settings():
     try:
         sheet = get_sheet()
         settings_sheet = sheet.worksheet("Settings")
         data = settings_sheet.get_all_records()
         settings_dict = {item['Setting Name']: item['Value'] for item in data if item.get('Setting Name')}
-        
-        bake_date_str = settings_dict.get('Next Bake Date', '01/01/2099')
-        bake_date_dt = None
-        for fmt in ["%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d"]:
-            try:
-                bake_date_dt = datetime.strptime(bake_date_str, fmt).replace(tzinfo=ZoneInfo('America/New_York'))
-                break
-            except ValueError:
-                continue
-        
-        if not bake_date_dt:
-            bake_date_dt = datetime.now(ZoneInfo('America/New_York')) + timedelta(days=7)
-
-        deadline_dt = bake_date_dt - timedelta(days=2)
-        deadline_dt = deadline_dt.replace(hour=20, minute=0)
-        return bake_date_dt, deadline_dt, f"{deadline_dt.strftime('%B')} {deadline_dt.day} at 8:00 PM"
+        return _parse_bake_dates(settings_dict)
     except Exception as e:
         print(f"Settings Error: {e}")
         future = datetime.now(ZoneInfo('America/New_York')) + timedelta(days=2)
         return future, future, "Prior to Bake"
 
+def parse_order_items(order_summary):
+    """Parse an order_summary string (e.g. '2x Country Sourdough, 1x Brioche') into structured items."""
+    if not order_summary:
+        return []
+    text = str(order_summary).strip()
+    if not text:
+        return []
+
+    if re.search(r'(?:^|,\s*)\d+\s*x\s+', text, re.IGNORECASE):
+        raw_parts = re.split(r',\s*(?=\d+\s*x\s+)', text, flags=re.IGNORECASE)
+    else:
+        raw_parts = text.split(',')
+
+    items = []
+    for part in raw_parts:
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        match = re.match(r'^(\d+)\s*x\s+(.+)$', cleaned, re.IGNORECASE)
+        if match:
+            qty, item_name = match.group(1), match.group(2).strip()
+            items.append({"qty": qty, "name": item_name, "display": f"{qty}x {item_name}"})
+        else:
+            items.append({"qty": "", "name": cleaned, "display": cleaned})
+    return items
+
+def has_multigrain_upgrade(order_summary):
+    """Return True when the selection includes a Multi-grain upgrade item."""
+    return "multi-grain" in (order_summary or "").lower()
+
+def format_currency(value, default="0.00"):
+    """Format a currency amount safely to two decimal places."""
+    if value is None:
+        return default
+    cleaned = str(value).strip().lstrip("$")
+    try:
+        return f"{float(cleaned):.2f}"
+    except (ValueError, TypeError):
+        return default
+
+def build_receipt_rows_html(order_items):
+    """Render parsed order items as email-safe HTML table rows."""
+    if not order_items:
+        return (
+            '<tr><td colspan="2" style="padding:8px 0;color:#666;font-style:italic;">'
+            'Order items recorded on file</td></tr>'
+        )
+    rows = []
+    for item in order_items:
+        safe_name = html.escape(item["name"])
+        if item["qty"]:
+            safe_qty = html.escape(item["qty"])
+            rows.append(
+                '<tr>'
+                f'<td style="padding:8px 0;border-bottom:1px solid #ece4d8;color:#333;">{safe_name}</td>'
+                f'<td style="padding:8px 0;border-bottom:1px solid #ece4d8;text-align:right;color:#5d4037;font-weight:bold;white-space:nowrap;">&times;{safe_qty}</td>'
+                '</tr>'
+            )
+        else:
+            rows.append(
+                '<tr>'
+                f'<td colspan="2" style="padding:8px 0;border-bottom:1px solid #ece4d8;color:#333;">{safe_name}</td>'
+                '</tr>'
+            )
+    return "".join(rows)
+
 def call_brevo_api(subject, recipient, html_content):
-    """Refactored utility to handle Brevo API calls with BCC to Greg"""
+    """Refactored utility to handle Brevo API calls with backup BCC"""
     try:
         url = "https://api.brevo.com/v3/smtp/email"
+        backup_bcc = (os.environ.get('BACKUP_BCC_EMAIL', 'breadbygreg@gmail.com') or 'breadbygreg@gmail.com').strip()
+        recipient_clean = (recipient or '').strip()
         data = {
             "sender": {"name": "Aiara Bakery", "email": "greg@aiarabakery.com"},
-            "to": [{"email": recipient}],
-            "bcc": [{"email": "greg@aiarabakery.com"}], # Fixed: BCC Greg on everything
+            "to": [{"email": recipient_clean}],
             "subject": subject,
             "htmlContent": html_content
         }
+        if backup_bcc and recipient_clean.lower() != backup_bcc.lower():
+            data["bcc"] = [{"email": backup_bcc}]
         req = urllib.request.Request(url, data=json.dumps(data).encode('utf-8'), method='POST')
         req.add_header('api-key', os.environ.get('BREVO_API_KEY'))
         req.add_header('Content-Type', 'application/json')
@@ -71,13 +154,18 @@ def call_brevo_api(subject, recipient, html_content):
         print(f"Brevo Error: {e}")
         return None
 
-def send_bakery_email(recipient, name=None, total="0.00", is_late=False):
+def send_bakery_email(recipient, name=None, total="0.00", is_late=False, order_summary=""):
     _, _, deadline_text = get_bake_settings()
-    unsubscribe_url = f"https://aiarabakery.com/unsubscribe?email={recipient}"
-    
+    formatted_total = format_currency(total)
+    order_items = parse_order_items(order_summary)
+    receipt_rows = build_receipt_rows_html(order_items)
+    safe_name = html.escape(name.strip()) if name else ""
+    safe_recipient = html.escape((recipient or "").strip())
+    unsubscribe_url = f"https://aiarabakery.com/unsubscribe?email={safe_recipient}"
+
     if is_late:
         subject = "🍞 Pre-Order Received (Next Week's Bake)"
-        status_alert = f'<div style="background:#fff5f5;border:1px solid #feb2b2;padding:15px;margin-bottom:20px;color:#9b2c2c;border-radius:4px;"><strong>Notice:</strong> Your loaf is secured for <strong>NEXT week\'s bake.</strong></div>'
+        status_alert = '<div style="background:#fff5f5;border:1px solid #feb2b2;padding:15px;margin-bottom:20px;color:#9b2c2c;border-radius:4px;"><strong>Notice:</strong> Your loaf is secured for <strong>NEXT week\'s bake.</strong></div>'
     else:
         subject = "🍞 Aiara Bakery Order Received!"
         status_alert = "<p>We've received your order and added it to the bake list!</p>"
@@ -85,25 +173,46 @@ def send_bakery_email(recipient, name=None, total="0.00", is_late=False):
     html_content = f"""
         <html><body style="font-family:sans-serif;line-height:1.6;color:#333;">
         <div style="max-width:600px;margin:0 auto;padding:20px;border:1px solid #eee;border-radius:8px;">
-            <h2 style="color:#d4a373;">Hello{"" if not name else " " + name}!</h2>
+            <h2 style="color:#d4a373;">Hello{"" if not safe_name else " " + safe_name}!</h2>
             {status_alert}
+            <div style="background:#fdfaf5;padding:18px 20px;border:1px solid #e6d5c3;border-radius:6px;margin:20px 0;">
+                <h3 style="margin:0 0 12px 0;color:#5d4037;font-size:1.05em;">Order Receipt</h3>
+                <table role="presentation" style="width:100%;border-collapse:collapse;font-size:0.95em;">
+                    <thead>
+                        <tr>
+                            <th style="text-align:left;padding:0 0 8px 0;border-bottom:2px solid #d4a373;color:#5d4037;">Item</th>
+                            <th style="text-align:right;padding:0 0 8px 0;border-bottom:2px solid #d4a373;color:#5d4037;">Qty</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {receipt_rows}
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td style="padding:12px 0 0 0;font-weight:bold;color:#5d4037;">Total Due</td>
+                            <td style="padding:12px 0 0 0;text-align:right;font-weight:bold;font-size:1.1em;color:#5d4037;">${formatted_total}</td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
             <div style="background:#f9f9f9;padding:20px;border-left:4px solid #008CFF;margin:25px 0;">
                 <h3 style="margin-top:0;">Payment Instructions</h3>
-                <p>Total: <strong>${total}</strong>. Venmo to <strong>@aiarabakery</strong>.</p>
+                <p>Total Due: <strong>${formatted_total}</strong>. Venmo to <strong>@aiarabakery</strong>.</p>
                 <a href="https://venmo.com/aiarabakery" style="display:inline-block;background:#008CFF;color:white;padding:12px 25px;text-decoration:none;border-radius:4px;font-weight:bold;">Pay with Venmo</a>
-                <p style="margin-top:15px;font-size:0.85em;">No Venmo? Zelle: <strong>greg@aiarabakery.com</strong></p>
+                <p style="margin-top:15px;font-size:0.85em;">No Venmo? Zelle: <strong>breadbygreg@gmail.com</strong></p>
             </div>
-            <p>Orders close on {deadline_text}.</p>
+            <p>Orders close on {html.escape(deadline_text)}.</p>
             <small style="color:#888;">Aiara Bakery | <a href="{unsubscribe_url}">Unsubscribe</a></small>
         </div></body></html>
     """
     call_brevo_api(subject, recipient, html_content)
 
 def send_subscription_email(subject, recipient, name=None):
+    safe_name = html.escape(name.strip()) if name else ""
     html_content = f"""
         <html><body style="font-family:'Lato',sans-serif;line-height:1.6;color:#333;">
         <div style="max-width:600px;margin:0 auto;padding:20px;border:1px solid #eee;border-radius:8px;">
-            <h2 style="color:#d4a373;">Welcome to the VIP Carb Club{"" if not name else ", " + name}! 🍞</h2>
+            <h2 style="color:#d4a373;">Welcome to the VIP Carb Club{"" if not safe_name else ", " + safe_name}! 🍞</h2>
             <div style="background:#fdfaf5;padding:20px;border-left:4px solid #d4a373;margin:25px 0;">
                 <h3 style="margin-top:0;color:#5d4037;">How the Billing Works</h3>
                 <p>Subscriptions are $30/month. <strong>I'll send your first payment request email on the first of the month.</strong></p>
@@ -113,15 +222,52 @@ def send_subscription_email(subject, recipient, name=None):
     """
     call_brevo_api(subject, recipient, html_content)
 
-def send_vip_email(subject, recipient, name=None):
+def send_vip_email(subject, recipient, name=None, order_summary=""):
+    safe_name = html.escape(name.strip()) if name else ""
+    order_items = parse_order_items(order_summary)
+    receipt_rows = build_receipt_rows_html(order_items)
+    has_premium = has_multigrain_upgrade(order_summary)
+
+    if has_premium:
+        upgrade_notice = """
+            <div style="background:#fff5f5;padding:15px;border:1px solid #feb2b2;border-left:4px solid #c53030;border-radius:4px;margin:20px 0;color:#9b2c2c;">
+                <p style="margin:0 0 8px 0;"><strong>Multi-grain Upgrade Fee ($4.00):</strong> Your VIP subscription covers your weekly loaf, with a <strong>$4.00 upgrade fee</strong> for the Multi-grain selection.</p>
+                <p style="margin:0;font-size:0.9em;">Please send $4.00 via Venmo to <strong>@aiarabakery</strong> (or Zelle to <strong>breadbygreg@gmail.com</strong>).</p>
+            </div>
+        """
+    else:
+        upgrade_notice = """
+            <div style="background:#fdfaf5;padding:15px;border-left:4px solid #d4a373;margin:20px 0;">
+                <p style="margin:0;"><strong>Status:</strong> Your loaf is covered by your monthly VIP subscription &mdash; no additional payment is due. We'll see you at pickup!</p>
+            </div>
+        """
+
     html_content = f"""
         <html><body style="font-family:sans-serif;line-height:1.6;color:#333;">
         <div style="max-width:600px;margin:0 auto;padding:20px;border:1px solid #eee;border-radius:8px;">
-            <h2 style="color:#d4a373;">Hello{"" if not name else " " + name}! 🍞</h2>
+            <h2 style="color:#d4a373;">Hello{"" if not safe_name else " " + safe_name}! 🍞</h2>
             <p>Your VIP loaf for this week is locked in. We've added it to the bake list!</p>
-            <div style="background:#fdfaf5;padding:15px;border-left:4px solid #d4a373;margin:20px 0;">
-                <p style="margin:0;"><strong>Note:</strong> We'll see you at pickup! If you chose a Multi-grain loaf, please remember the $4 upgrade fee.</p>
+            <div style="background:#fdfaf5;padding:18px 20px;border:1px solid #e6d5c3;border-radius:6px;margin:20px 0;">
+                <h3 style="margin:0 0 12px 0;color:#5d4037;font-size:1.05em;">VIP Order Summary</h3>
+                <table role="presentation" style="width:100%;border-collapse:collapse;font-size:0.95em;">
+                    <thead>
+                        <tr>
+                            <th style="text-align:left;padding:0 0 8px 0;border-bottom:2px solid #d4a373;color:#5d4037;">Item</th>
+                            <th style="text-align:right;padding:0 0 8px 0;border-bottom:2px solid #d4a373;color:#5d4037;">Qty</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {receipt_rows}
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td style="padding:12px 0 0 0;font-weight:bold;color:#5d4037;">Payment Status</td>
+                            <td style="padding:12px 0 0 0;text-align:right;font-weight:bold;color:#166534;">VIP Prepaid</td>
+                        </tr>
+                    </tfoot>
+                </table>
             </div>
+            {upgrade_notice}
             <p>Warmly, Greg</p>
         </div></body></html>
     """
@@ -168,9 +314,11 @@ def submit():
     try:
         if request.form.get('website_url'): return redirect(url_for('home'))
         name, contact = request.form.get('name'), request.form.get('contact').strip().lower()
-        order_summary, order_total = request.form.get('order_summary'), request.form.get('order_total', '0.00')
+        order_summary = request.form.get('order_summary', '')
+        order_total = format_currency(request.form.get('order_total', '0.00'))
         timestamp = datetime.now(ZoneInfo('America/New_York'))
         _, deadline_dt, _ = get_bake_settings()
+        is_late = timestamp > deadline_dt
         sheet = get_sheet()
         logistics_choice = request.form.get('logistics')
         field_key = LOGISTICS_MAP.get(logistics_choice)
@@ -187,10 +335,10 @@ def submit():
             if contact not in sub_sheet.col_values(2):
                 sub_sheet.append_row([timestamp.strftime("%m/%d/%Y %H:%M:%S"), contact, 'Active'], value_input_option='USER_ENTERED')
 
-        send_bakery_email(contact, name, order_total, is_late=(timestamp > deadline_dt))
+        send_bakery_email(contact, name, order_total, is_late=is_late, order_summary=order_summary)
         if is_subscribing == "Yes":
             send_subscription_email("Welcome to the VIP Roster!", contact, name)
-        return redirect(url_for('success', name=name, total=order_total, is_late=(timestamp > deadline_dt)))
+        return redirect(url_for('success', name=name, total=order_total, order_summary=order_summary, is_late=is_late))
     except Exception as e: return f"Error: {e}"
 
 @app.route('/subscribe', methods=['POST'])
@@ -243,7 +391,8 @@ def vip():
 def vip_submit():
     try:
         if request.form.get('website_url'): return redirect(url_for('home'))
-        name, contact, base_summary = request.form.get('name'), request.form.get('contact').strip().lower(), request.form.get('order_summary')
+        name, contact = request.form.get('name'), request.form.get('contact').strip().lower()
+        base_summary = request.form.get('order_summary', '')
         timestamp, sheet = datetime.now(ZoneInfo('America/New_York')), get_sheet()
         loaf_size = "[SIZE UNKNOWN]"
         try:
@@ -253,11 +402,13 @@ def vip_submit():
                     break
         except: pass
         order_summary = f"{base_summary} ({loaf_size})"
-        payment_status = "Paid (Pending $4)" if "Multi-grain Sandwich Loaf" in base_summary else "Paid"
+        payment_status = "Paid (Pending $4)" if has_multigrain_upgrade(base_summary) else "Paid"
         logistics_choice = request.form.get('logistics')
-        sheet.worksheet("Orders").append_row([timestamp.strftime("%m/%d/%Y %H:%M:%S"), name, contact, order_summary, logistics_choice, request.form.get(LOGISTICS_MAP.get(logistics_choice), 'N/A'), "Yes (VIP)", request.form.get('notes'), "VIP Prepaid", payment_status], value_input_option='USER_ENTERED')
-        send_vip_email("🍞 VIP Order Confirmed!", contact, name)
-        return redirect(url_for('vip_success', name=name))
+        field_key = LOGISTICS_MAP.get(logistics_choice)
+        logistics_details = request.form.get(field_key, 'N/A') if field_key else 'N/A'
+        sheet.worksheet("Orders").append_row([timestamp.strftime("%m/%d/%Y %H:%M:%S"), name, contact, order_summary, logistics_choice, logistics_details, "Yes (VIP)", request.form.get('notes'), "VIP Prepaid", payment_status], value_input_option='USER_ENTERED')
+        send_vip_email("🍞 VIP Order Confirmed!", contact, name, order_summary=base_summary)
+        return redirect(url_for('vip_success', name=name, order_summary=base_summary))
     except Exception as e: return f"Error: {e}"
 
 @app.route('/tasks/monthly-billing-blast')
@@ -275,11 +426,37 @@ def monthly_billing_blast():
 
 @app.route('/success')
 def success():
-    return render_template('success.html', name=request.args.get('name', ''), total=request.args.get('total', '0.00'), is_late=request.args.get('is_late') == 'True')
+    name = request.args.get('name', '')
+    total = format_currency(request.args.get('total', '0.00'))
+    order_summary = request.args.get('order_summary', '')
+    order_items = parse_order_items(order_summary)
+    is_late = request.args.get('is_late') == 'True'
+    details = get_settings_dict()
+    deadline_text = _parse_bake_dates(details)[2] if details.get('Next Bake Date') else None
+    return render_template(
+        'success.html',
+        name=name,
+        total=total,
+        order_summary=order_summary,
+        order_items=order_items,
+        is_late=is_late,
+        details=details,
+        deadline_text=deadline_text,
+    )
 
 @app.route('/vip-success')
 def vip_success():
-    return render_template('vip_success.html', name=request.args.get('name', ''))
+    name = request.args.get('name', '')
+    order_summary = request.args.get('order_summary', '')
+    order_items = parse_order_items(order_summary)
+    has_premium = has_multigrain_upgrade(order_summary)
+    return render_template(
+        'vip_success.html',
+        name=name,
+        order_summary=order_summary,
+        order_items=order_items,
+        has_premium=has_premium,
+    )
     
 @app.route('/join')
 def join():

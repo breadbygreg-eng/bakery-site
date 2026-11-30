@@ -44,6 +44,60 @@
             margin-top: 0;
         }
 
+        .receipt-box {
+            text-align: left;
+            background: #fdfaf5;
+            border: 1px solid #e6d5c3;
+            padding: 20px 25px;
+            margin: 25px 0;
+            border-radius: 4px;
+        }
+
+        .receipt-box h3 {
+            font-family: 'Playfair Display', serif;
+            color: var(--primary-brown);
+            margin: 0 0 12px 0;
+            font-size: 1.2rem;
+        }
+
+        .receipt-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.95rem;
+        }
+
+        .receipt-table th {
+            text-align: left;
+            padding: 0 0 8px 0;
+            border-bottom: 2px solid var(--accent-gold);
+            color: var(--primary-brown);
+        }
+
+        .receipt-table th.qty-col,
+        .receipt-table td.qty-col {
+            text-align: right;
+            white-space: nowrap;
+        }
+
+        .receipt-table td {
+            padding: 8px 0;
+            border-bottom: 1px solid #ece4d8;
+            color: #333;
+        }
+
+        .receipt-table td.qty-col {
+            color: var(--primary-brown);
+            font-weight: bold;
+        }
+
+        .receipt-total-row td {
+            padding: 12px 0 0 0;
+            border-bottom: none;
+            font-weight: bold;
+            color: var(--primary-brown);
+            font-size: 1.05rem;
+        }
+
         .payment-box {
             background: #f0fdf4;
             border: 1px solid #bbf7d0;
@@ -111,10 +165,46 @@
     <div class="card">
         <h1>Fresh Bread Incoming!</h1>
         <p>Thanks, <strong>{{ name }}</strong>. We've received your order and added it to the bake list.</p>
+
+        <div class="receipt-box">
+            <h3>Order Receipt</h3>
+            <table class="receipt-table">
+                <thead>
+                    <tr>
+                        <th>Item</th>
+                        <th class="qty-col">Qty</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% if order_items %}
+                        {% for item in order_items %}
+                        <tr>
+                            <td>{{ item.name }}</td>
+                            <td class="qty-col">{% if item.qty %}&times;{{ item.qty }}{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                    {% elif order_summary %}
+                        <tr>
+                            <td colspan="2">{{ order_summary }}</td>
+                        </tr>
+                    {% else %}
+                        <tr>
+                            <td colspan="2" style="color: #666; font-style: italic;">Order items recorded on file</td>
+                        </tr>
+                    {% endif %}
+                </tbody>
+                <tfoot>
+                    <tr class="receipt-total-row">
+                        <td>Total Due</td>
+                        <td class="qty-col">${{ total }}</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
         
         <div class="payment-box">
             <h3 style="margin-top: 0; color: #166534; font-family: 'Playfair Display', serif;">Step 2: Complete Your Payment</h3>
-            <p style="color: #15803d; margin-bottom: 0;">Your total for this bake is <strong>${{ total }}</strong>. To secure your loaves, please send your payment via Venmo.</p>
+            <p style="color: #15803d; margin-bottom: 0;">Your total due for this bake is <strong>${{ total }}</strong>. To secure your loaves, please send your payment via Venmo.</p>
             <a href="https://venmo.com/aiarabakery" target="_blank" class="venmo-btn">Pay ${{ total }} @aiarabakery</a>
             
             <hr style="border: none; border-top: 1px solid #bbf7d0; margin: 20px 0 15px 0;">
@@ -128,13 +218,21 @@
         <div style="background: #fff5f5; border: 1px solid #feb2b2; padding: 15px; margin-bottom: 20px; border-radius: 4px; color: #9b2c2c; font-size: 0.9rem; text-align: left;">
             <strong>Notice:</strong> The oven is already at temperature! Because your order arrived after our current bake cycle was finalized, we have prioritized your <strong>order</strong> for our <strong>next</strong> upcoming bake day. We appreciate your patience.
         </div>
+        {% elif deadline_text is defined and deadline_text %}
+        <p style="font-size: 0.9rem; color: #555; margin: 0 0 20px 0;">Orders for this bake close on <strong>{{ deadline_text }}</strong>.</p>
         {% endif %}
 
+        {% if details is defined and details and (details.get('Pickup Instructions') or details.get('Delivery Info')) %}
         <div class="details">
             <h3>Logistics for this Week:</h3>
-            <p><strong>Pickup:</strong> {{ details['Pickup Instructions'] }}</p>
-            <p><strong>Delivery:</strong> {{ details['Delivery Info'] }}</p>
+            {% if details.get('Pickup Instructions') %}
+            <p><strong>Pickup:</strong> {{ details.get('Pickup Instructions') }}</p>
+            {% endif %}
+            {% if details.get('Delivery Info') %}
+            <p><strong>Delivery:</strong> {{ details.get('Delivery Info') }}</p>
+            {% endif %}
         </div>
+        {% endif %}
 
         <a href="/" class="btn">Back to Home</a>
         <p class="support-text">Need to change something? Email <strong>greg@aiarabakery.com</strong></p>
