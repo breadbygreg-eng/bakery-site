@@ -125,16 +125,29 @@
         .details { 
             text-align: left; 
             background: #fdfaf5; 
-            padding: 25px; 
+            padding: 20px 25px;
             border-left: 4px solid var(--accent-gold); 
-            margin: 30px 0; 
+            margin: 25px 0;
             border-radius: 2px;
+            line-height: 1.5;
         }
 
         .details h3 {
             font-family: 'Playfair Display', serif;
             color: var(--primary-brown);
-            margin-top: 0;
+            margin: 0 0 10px 0;
+        }
+
+        .details p {
+            margin: 0 0 8px 0;
+        }
+
+        .details p:last-child {
+            margin-bottom: 0;
+        }
+
+        .order-notes {
+            white-space: pre-line;
         }
 
         .btn { 
@@ -222,14 +235,17 @@
         <p style="font-size: 0.9rem; color: #555; margin: 0 0 20px 0;">Orders for this bake close on <strong>{{ deadline_text }}</strong>.</p>
         {% endif %}
 
-        {% if details is defined and details and (details.get('Pickup Instructions') or details.get('Delivery Info')) %}
+        {% if (logistics is defined and logistics) or (logistics_details is defined and logistics_details and logistics_details != 'N/A') or (notes is defined and notes) %}
         <div class="details">
-            <h3>Logistics for this Week:</h3>
-            {% if details.get('Pickup Instructions') %}
-            <p><strong>Pickup:</strong> {{ details.get('Pickup Instructions') }}</p>
+            <h3>Your Pickup Details</h3>
+            {% if logistics is defined and logistics %}
+            <p><strong>Pickup Option:</strong> {{ logistics }}</p>
             {% endif %}
-            {% if details.get('Delivery Info') %}
-            <p><strong>Delivery:</strong> {{ details.get('Delivery Info') }}</p>
+            {% if logistics_details is defined and logistics_details and logistics_details != 'N/A' %}
+            <p><strong>Window:</strong> {{ logistics_details }}</p>
+            {% endif %}
+            {% if notes is defined and notes %}
+            <p class="order-notes"><strong>Your Notes:</strong> {{ notes }}</p>
             {% endif %}
         </div>
         {% endif %}

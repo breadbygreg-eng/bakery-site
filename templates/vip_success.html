@@ -22,8 +22,11 @@
         .upgrade-box { text-align: left; background: #fff5f5; border: 1px solid #feb2b2; border-left: 4px solid #c53030; padding: 20px; margin: 20px 0; border-radius: 4px; color: #9b2c2c; font-size: 0.95rem; line-height: 1.5; }
         .upgrade-box h3 { font-family: 'Playfair Display', serif; color: #9b2c2c; margin: 0 0 8px 0; font-size: 1.1rem; }
         .venmo-btn { display: inline-block; background: var(--venmo-blue); color: white; padding: 10px 20px; text-decoration: none; font-weight: bold; border-radius: 4px; font-size: 0.95rem; margin-top: 12px; }
-        .details { text-align: left; background: #fdfaf5; padding: 20px 25px; border-left: 4px solid var(--accent-gold); margin: 20px 0; border-radius: 2px; }
-        .details h3 { font-family: 'Playfair Display', serif; color: var(--primary-brown); margin-top: 0; }
+        .details { text-align: left; background: #fdfaf5; padding: 20px 25px; border-left: 4px solid var(--accent-gold); margin: 20px 0; border-radius: 2px; line-height: 1.5; }
+        .details h3 { font-family: 'Playfair Display', serif; color: var(--primary-brown); margin: 0 0 10px 0; }
+        .details p { margin: 0 0 8px 0; }
+        .details p:last-child { margin-bottom: 0; }
+        .order-notes { white-space: pre-line; }
     </style>
 </head>
 <body>
@@ -67,6 +70,21 @@
             </table>
         </div>
 
+        {% if (logistics is defined and logistics) or (logistics_details is defined and logistics_details and logistics_details != 'N/A') or (notes is defined and notes) %}
+        <div class="details">
+            <h3>Your Pickup Details</h3>
+            {% if logistics is defined and logistics %}
+            <p><strong>Pickup Option:</strong> {{ logistics }}</p>
+            {% endif %}
+            {% if logistics_details is defined and logistics_details and logistics_details != 'N/A' %}
+            <p><strong>Window:</strong> {{ logistics_details }}</p>
+            {% endif %}
+            {% if notes is defined and notes %}
+            <p class="order-notes"><strong>Your Notes:</strong> {{ notes }}</p>
+            {% endif %}
+        </div>
+        {% endif %}
+
         {% if has_premium %}
         <div class="upgrade-box">
             <h3>Multi-grain Upgrade Fee ($4.00)</h3>
@@ -76,7 +94,7 @@
         {% else %}
         <div class="details">
             <h3>You're all set!</h3>
-            <p style="margin-bottom: 0;">As a weekly subscriber, your loaf is <strong>VIP Prepaid</strong> &mdash; no additional payment is due. We will have your order ready for you at your selected pickup time.</p>
+            <p>As a weekly subscriber, your loaf is <strong>VIP Prepaid</strong> &mdash; no additional payment is due. We will have your order ready for you at your selected pickup time.</p>
         </div>
         {% endif %}
 

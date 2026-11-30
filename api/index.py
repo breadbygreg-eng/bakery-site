@@ -131,11 +131,45 @@ def build_receipt_rows_html(order_items):
             )
     return "".join(rows)
 
+def build_pickup_details_html(logistics="", logistics_details="", notes=""):
+    """Render the customer's selected pickup option, window, and notes for email HTML."""
+    clean_logistics = (logistics or "").strip()
+    clean_window = (logistics_details or "").strip()
+    if clean_window.upper() == "N/A":
+        clean_window = ""
+    clean_notes = (notes or "").strip()
+
+    if not any([clean_logistics, clean_window, clean_notes]):
+        return ""
+
+    lines = []
+    if clean_logistics:
+        lines.append(
+            f'<p style="margin:0 0 6px 0;"><strong>Pickup Option:</strong> {html.escape(clean_logistics)}</p>'
+        )
+    if clean_window:
+        lines.append(
+            f'<p style="margin:0 0 6px 0;"><strong>Window:</strong> {html.escape(clean_window)}</p>'
+        )
+    if clean_notes:
+        safe_notes = html.escape(clean_notes).replace("\n", "<br>")
+        lines.append(
+            f'<p style="margin:0;"><strong>Notes:</strong> {safe_notes}</p>'
+        )
+
+    return (
+        '<div style="background:#fdfaf5;padding:16px 20px;border-left:4px solid #d4a373;'
+        'border-radius:4px;margin:20px 0;font-size:0.95em;color:#333;">'
+        '<h3 style="margin:0 0 10px 0;color:#5d4037;font-size:1.05em;">Your Pickup Details</h3>'
+        + "".join(lines)
+        + '</div>'
+    )
+
 def call_brevo_api(subject, recipient, html_content):
     """Refactored utility to handle Brevo API calls with backup BCC"""
     try:
         url = "https://api.brevo.com/v3/smtp/email"
-        backup_bcc = (os.environ.get('BACKUP_BCC_EMAIL', 'breadbygreg@gmail.com') or 'breadbygreg@gmail.com').strip()
+        backup_bcc = (os.environ.get('BACKUP_BCC_EMAIL', 'greg@aiarabakery.com') or 'greg@aiarabakery.com').strip()
         recipient_clean = (recipient or '').strip()
         data = {
             "sender": {"name": "Aiara Bakery", "email": "greg@aiarabakery.com"},
@@ -154,11 +188,12 @@ def call_brevo_api(subject, recipient, html_content):
         print(f"Brevo Error: {e}")
         return None
 
-def send_bakery_email(recipient, name=None, total="0.00", is_late=False, order_summary=""):
+def send_bakery_email(recipient, name=None, total="0.00", is_late=False, order_summary="", logistics="", logistics_details="", notes=""):
     _, _, deadline_text = get_bake_settings()
     formatted_total = format_currency(total)
     order_items = parse_order_items(order_summary)
     receipt_rows = build_receipt_rows_html(order_items)
+    pickup_details_html = build_pickup_details_html(logistics, logistics_details, notes)
     safe_name = html.escape(name.strip()) if name else ""
     safe_recipient = html.escape((recipient or "").strip())
     unsubscribe_url = f"https://aiarabakery.com/unsubscribe?email={safe_recipient}"
@@ -195,6 +230,7 @@ def send_bakery_email(recipient, name=None, total="0.00", is_late=False, order_s
                     </tfoot>
                 </table>
             </div>
+            {pickup_details_html}
             <div style="background:#f9f9f9;padding:20px;border-left:4px solid #008CFF;margin:25px 0;">
                 <h3 style="margin-top:0;">Payment Instructions</h3>
                 <p>Total Due: <strong>${formatted_total}</strong>. Venmo to <strong>@aiarabakery</strong>.</p>
@@ -222,10 +258,11 @@ def send_subscription_email(subject, recipient, name=None):
     """
     call_brevo_api(subject, recipient, html_content)
 
-def send_vip_email(subject, recipient, name=None, order_summary=""):
+def send_vip_email(subject, recipient, name=None, order_summary="", logistics="", logistics_details="", notes=""):
     safe_name = html.escape(name.strip()) if name else ""
     order_items = parse_order_items(order_summary)
     receipt_rows = build_receipt_rows_html(order_items)
+    pickup_details_html = build_pickup_details_html(logistics, logistics_details, notes)
     has_premium = has_multigrain_upgrade(order_summary)
 
     if has_premium:
@@ -267,6 +304,7 @@ def send_vip_email(subject, recipient, name=None, order_summary=""):
                     </tfoot>
                 </table>
             </div>
+            {pickup_details_html}
             {upgrade_notice}
             <p>Warmly, Greg</p>
         </div></body></html>
@@ -320,13 +358,14 @@ def submit():
         _, deadline_dt, _ = get_bake_settings()
         is_late = timestamp > deadline_dt
         sheet = get_sheet()
-        logistics_choice = request.form.get('logistics')
+        logistics_choice = request.form.get('logistics', '')
         field_key = LOGISTICS_MAP.get(logistics_choice)
         logistics_details = request.form.get(field_key, 'N/A') if field_key else "N/A"
+        notes = (request.form.get('notes') or '').strip()
         is_subscribing = "Yes" if request.form.get('subscription') else "No"
         sheet.worksheet("Orders").append_row([
             timestamp.strftime("%m/%d/%Y %H:%M:%S"), name, contact, order_summary, 
-            logistics_choice, logistics_details, is_subscribing, request.form.get('notes'),
+            logistics_choice, logistics_details, is_subscribing, notes,
             f"${order_total}", "Pending"
         ], value_input_option='USER_ENTERED')
         
@@ -335,10 +374,28 @@ def submit():
             if contact not in sub_sheet.col_values(2):
                 sub_sheet.append_row([timestamp.strftime("%m/%d/%Y %H:%M:%S"), contact, 'Active'], value_input_option='USER_ENTERED')
 
-        send_bakery_email(contact, name, order_total, is_late=is_late, order_summary=order_summary)
+        send_bakery_email(
+            contact,
+            name,
+            order_total,
+            is_late=is_late,
+            order_summary=order_summary,
+            logistics=logistics_choice,
+            logistics_details=logistics_details,
+            notes=notes,
+        )
         if is_subscribing == "Yes":
             send_subscription_email("Welcome to the VIP Roster!", contact, name)
-        return redirect(url_for('success', name=name, total=order_total, order_summary=order_summary, is_late=is_late))
+        return redirect(url_for(
+            'success',
+            name=name,
+            total=order_total,
+            order_summary=order_summary,
+            logistics=logistics_choice,
+            logistics_details=logistics_details,
+            notes=notes,
+            is_late=is_late,
+        ))
     except Exception as e: return f"Error: {e}"
 
 @app.route('/subscribe', methods=['POST'])
@@ -403,12 +460,28 @@ def vip_submit():
         except: pass
         order_summary = f"{base_summary} ({loaf_size})"
         payment_status = "Paid (Pending $4)" if has_multigrain_upgrade(base_summary) else "Paid"
-        logistics_choice = request.form.get('logistics')
+        logistics_choice = request.form.get('logistics', '')
         field_key = LOGISTICS_MAP.get(logistics_choice)
         logistics_details = request.form.get(field_key, 'N/A') if field_key else 'N/A'
-        sheet.worksheet("Orders").append_row([timestamp.strftime("%m/%d/%Y %H:%M:%S"), name, contact, order_summary, logistics_choice, logistics_details, "Yes (VIP)", request.form.get('notes'), "VIP Prepaid", payment_status], value_input_option='USER_ENTERED')
-        send_vip_email("🍞 VIP Order Confirmed!", contact, name, order_summary=base_summary)
-        return redirect(url_for('vip_success', name=name, order_summary=base_summary))
+        notes = (request.form.get('notes') or '').strip()
+        sheet.worksheet("Orders").append_row([timestamp.strftime("%m/%d/%Y %H:%M:%S"), name, contact, order_summary, logistics_choice, logistics_details, "Yes (VIP)", notes, "VIP Prepaid", payment_status], value_input_option='USER_ENTERED')
+        send_vip_email(
+            "🍞 VIP Order Confirmed!",
+            contact,
+            name,
+            order_summary=base_summary,
+            logistics=logistics_choice,
+            logistics_details=logistics_details,
+            notes=notes,
+        )
+        return redirect(url_for(
+            'vip_success',
+            name=name,
+            order_summary=base_summary,
+            logistics=logistics_choice,
+            logistics_details=logistics_details,
+            notes=notes,
+        ))
     except Exception as e: return f"Error: {e}"
 
 @app.route('/tasks/monthly-billing-blast')
@@ -430,6 +503,9 @@ def success():
     total = format_currency(request.args.get('total', '0.00'))
     order_summary = request.args.get('order_summary', '')
     order_items = parse_order_items(order_summary)
+    logistics = request.args.get('logistics', '').strip()
+    logistics_details = request.args.get('logistics_details', '').strip()
+    notes = request.args.get('notes', '').strip()
     is_late = request.args.get('is_late') == 'True'
     details = get_settings_dict()
     deadline_text = _parse_bake_dates(details)[2] if details.get('Next Bake Date') else None
@@ -439,6 +515,9 @@ def success():
         total=total,
         order_summary=order_summary,
         order_items=order_items,
+        logistics=logistics,
+        logistics_details=logistics_details,
+        notes=notes,
         is_late=is_late,
         details=details,
         deadline_text=deadline_text,
@@ -449,12 +528,18 @@ def vip_success():
     name = request.args.get('name', '')
     order_summary = request.args.get('order_summary', '')
     order_items = parse_order_items(order_summary)
+    logistics = request.args.get('logistics', '').strip()
+    logistics_details = request.args.get('logistics_details', '').strip()
+    notes = request.args.get('notes', '').strip()
     has_premium = has_multigrain_upgrade(order_summary)
     return render_template(
         'vip_success.html',
         name=name,
         order_summary=order_summary,
         order_items=order_items,
+        logistics=logistics,
+        logistics_details=logistics_details,
+        notes=notes,
         has_premium=has_premium,
     )
     
