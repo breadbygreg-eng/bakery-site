@@ -2,12 +2,16 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import html
 import os
+import sys
 import json
 import re
 import urllib.request
-from flask import Flask, render_template, request, redirect, url_for
+from flask import Flask, render_template, request, redirect, url_for, jsonify
 import gspread
 from google.oauth2.service_account import Credentials
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import weekly_automation
 
 app = Flask(__name__, template_folder='../templates')
 
@@ -373,6 +377,10 @@ def submit():
             sub_sheet = sheet.worksheet("Subscribers")
             if contact not in sub_sheet.col_values(2):
                 sub_sheet.append_row([timestamp.strftime("%m/%d/%Y %H:%M:%S"), contact, 'Active'], value_input_option='USER_ENTERED')
+            try:
+                weekly_automation.upsert_brevo_subscriber(contact, list_ids=[weekly_automation.LIST_REGULAR], name=name)
+            except Exception as be:
+                print(f"Brevo Sync Error: {be}")
 
         send_bakery_email(
             contact,
@@ -407,6 +415,10 @@ def subscribe():
         sub_sheet = sheet.worksheet("Subscribers")
         if email not in sub_sheet.col_values(2):
             sub_sheet.append_row([datetime.now(ZoneInfo('America/New_York')).strftime("%m/%d/%Y %H:%M:%S"), email, 'Active'], value_input_option='USER_ENTERED')
+        try:
+            weekly_automation.upsert_brevo_subscriber(email, list_ids=[weekly_automation.LIST_REGULAR])
+        except Exception as be:
+            print(f"Brevo Sync Error: {be}")
         return render_template('subscribe_success.html', email=email)
     except: return redirect(url_for('home'))
 
@@ -496,6 +508,38 @@ def monthly_billing_blast():
                 count += 1
         return f"Sent {count} reminders.", 200
     except Exception as e: return f"Error: {e}", 500
+
+def _is_authorized_task():
+    secret = os.environ.get('CRON_SECRET', '').strip()
+    if not secret:
+        return True
+    auth_header = request.headers.get('Authorization', '')
+    token_param = request.args.get('token', '')
+    return auth_header == f'Bearer {secret}' or token_param == secret
+
+@app.route('/tasks/weekly-check', methods=['GET', 'POST'])
+def weekly_check():
+    """Sync Sheets -> Brevo, run Flag-First bot audit, and draft/test weekly emails when Next Bake Date changes."""
+    if not _is_authorized_task():
+        return jsonify({"error": "Unauthorized"}), 401
+    try:
+        force = request.args.get('force', '').lower() in ('1', 'true', 'yes')
+        sync_only = request.args.get('sync_only', '').lower() in ('1', 'true', 'yes')
+        result = weekly_automation.run_weekly_pipeline(get_sheet(), force=force, sync_only=sync_only)
+        return jsonify(result), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/tasks/sync-lists', methods=['GET', 'POST'])
+def sync_lists():
+    """Sync Google Sheets (Subscribers & Bread Subscriptions) -> Brevo Lists 2, 3, and 4."""
+    if not _is_authorized_task():
+        return jsonify({"error": "Unauthorized"}), 401
+    try:
+        result = weekly_automation.run_weekly_pipeline(get_sheet(), sync_only=True)
+        return jsonify(result), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 @app.route('/success')
 def success():

@@ -1,0 +1,209 @@
+import os
+import sys
+import unittest
+from unittest.mock import patch
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO_ROOT, "api"))
+
+import weekly_automation as wa  # noqa: E402
+
+
+class FakeWorksheet:
+    def __init__(self, records=None, col1=None):
+        self.records = records or []
+        self.col1 = col1 or [r.get("Setting Name", "") for r in self.records]
+        self.updated_cells = []
+        self.appended_rows = []
+
+    def get_all_records(self):
+        return list(self.records)
+
+    def col_values(self, col_idx):
+        return list(self.col1)
+
+    def update_cell(self, row, col, val):
+        self.updated_cells.append((row, col, val))
+
+    def append_row(self, values, value_input_option="USER_ENTERED"):
+        self.appended_rows.append(values)
+
+
+class FakeSheet:
+    def __init__(self, tabs):
+        self.tabs = tabs
+
+    def worksheet(self, name):
+        return self.tabs[name]
+
+
+class TestWeeklyAutomation(unittest.TestCase):
+    def test_compute_sync_plan_vip_active_paused_and_blacklisted(self):
+        sheet_subs = [
+            {"Email": "newcustomer@gmail.com", "Status": "Active"},
+            {"Email": "holy_choi@yahoo.com", "Status": "Active"},
+            {"Email": "inactive@gmail.com", "Status": "Unsubscribed"},
+        ]
+        sheet_vips = [
+            {"Name": "Drew Sample", "Email": "dsample@washingtonwaldorf.org", "Status": "Active"},
+            {"Name": "Paige Black", "Email": "pblack@washingtonwaldorf.org", "Status": "Active"},
+            {"Name": "Joshua Bryant", "Email": "joshuambryant@icloud.com", "Status": "Paused"},
+            {"Name": "Lily", "Email": "yenelily@gmail.com", "Status": "Paused"},
+        ]
+        brevo_contacts = [
+            {"id": 8, "email": "dsample@washingtonwaldorf.org", "listIds": [2, 3, 4], "emailBlacklisted": False},
+            {"id": 46, "email": "pblack@washingtonwaldorf.org", "listIds": [2, 4], "emailBlacklisted": False},
+            {"id": 27, "email": "joshuambryant@icloud.com", "listIds": [2, 3, 4], "emailBlacklisted": False},
+            {"id": 4, "email": "yenelily@gmail.com", "listIds": [2, 4], "emailBlacklisted": False},
+            {"id": 70, "email": "holy_choi@yahoo.com", "listIds": [2], "emailBlacklisted": True},
+        ]
+
+        plan = wa.compute_sync_plan(sheet_subs, sheet_vips, brevo_contacts)
+
+        # New customer queued for creation on List 2
+        self.assertEqual(len(plan["new_contacts"]), 1)
+        self.assertEqual(plan["new_contacts"][0]["email"], "newcustomer@gmail.com")
+        self.assertEqual(plan["new_contacts"][0]["listIds"], [2])
+
+        # Paige Black promoted to Active List 3
+        self.assertEqual(plan["add_to_list"][3], ["pblack@washingtonwaldorf.org"])
+
+        # Joshua Bryant (now Paused) removed from Active List 3, kept in List 4
+        self.assertEqual(plan["remove_from_list"][3], ["joshuambryant@icloud.com"])
+
+        # Blacklisted contact respected and skipped
+        self.assertEqual(plan["skipped_blacklisted"], ["holy_choi@yahoo.com"])
+
+    def test_audit_contacts_flag_first_catches_real_issues_without_false_positives(self):
+        contacts = [
+            {"id": 1, "email": "dschnepp@gmail.com", "listIds": [2], "emailBlacklisted": False},
+            {"id": 2, "email": "pblack@washingtonwaldorf.org", "listIds": [2, 4], "emailBlacklisted": False},
+            {"id": 3, "email": "testing@bread.com", "listIds": [2], "emailBlacklisted": False},
+            {"id": 4, "email": "salocci@gmail.con", "listIds": [2], "emailBlacklisted": False},
+            {"id": 5, "email": "vchang@washingtonwaldorf.com", "listIds": [2], "emailBlacklisted": False},
+            {"id": 6, "email": "auterqverre9mt@hotmail.com", "listIds": [2], "emailBlacklisted": False},
+            {"id": 7, "email": "westking77@yahoo.com", "listIds": [2], "emailBlacklisted": True},
+        ]
+        flagged = wa.audit_contacts_flag_first(contacts, check_dns=False)
+        flagged_emails = {f["email"]: f for f in flagged}
+
+        self.assertNotIn("dschnepp@gmail.com", flagged_emails)
+        self.assertNotIn("pblack@washingtonwaldorf.org", flagged_emails)
+        self.assertEqual(flagged_emails["testing@bread.com"]["category"], "Test / Placeholder")
+        self.assertEqual(flagged_emails["salocci@gmail.con"]["suggestion"], "Fix to salocci@gmail.com")
+        self.assertEqual(flagged_emails["vchang@washingtonwaldorf.com"]["suggestion"], "Fix to vchang@washingtonwaldorf.org")
+        self.assertEqual(flagged_emails["auterqverre9mt@hotmail.com"]["category"], "Suspected Bot")
+        self.assertEqual(flagged_emails["westking77@yahoo.com"]["category"], "Blacklisted / Bounced")
+
+    def test_render_html_templates(self):
+        bake_dt = wa.parse_bake_date("12/10/2026")
+        deadline_dt = wa.parse_bake_date("12/08/2026")
+        menu = [
+            {"Item Name": "Country Bread - Large", "Description": "Sifted wheat", "Price": "11", "Status": "Active", "VIP": "Yes"},
+            {"Item Name": "Multi-grain Sandwich Loaf", "Description": "Seeds", "Price": "15", "Status": "Active", "VIP": "Yes"},
+            {"Item Name": "Hidden Loaf", "Description": "Hidden", "Price": "10", "Status": "Inactive", "VIP": "Yes"},
+        ]
+        settings = {
+            "WWS (Pickup) Info": "Friday 12/11 at Pickup",
+            "DC Pickup Windows": "Saturday 12/12",
+            "Weekly Note": "Special holiday bake!",
+        }
+
+        vip_html = wa.render_vip_email_html(bake_dt, deadline_dt, menu, settings, is_monthly_dues=False)
+        self.assertIn("Thursday, December 10th", vip_html)
+        self.assertIn("Special holiday bake!", vip_html)
+        self.assertIn("+$4.00 VIP Upgrade", vip_html)
+        self.assertNotIn("Hidden Loaf", vip_html)
+        self.assertNotIn("Monthly Dues", vip_html)
+
+        dues_html = wa.render_vip_email_html(bake_dt, deadline_dt, menu, settings, is_monthly_dues=True)
+        self.assertIn("December Monthly Dues", dues_html)
+        self.assertIn("Pay $30 with Venmo", dues_html)
+
+        reg_html = wa.render_regular_email_html(bake_dt, deadline_dt, menu, settings, emphasize_subscription=True)
+        self.assertIn("$8&ndash;$14 per loaf retail", reg_html)
+        self.assertIn("$11.00", reg_html)
+        self.assertIn("Friday 12/11 at Pickup", reg_html)
+        self.assertNotIn("Hidden Loaf", reg_html)
+
+    def test_pipeline_skips_when_existing_brevo_campaign_matches_date(self):
+        settings_ws = FakeWorksheet(
+            records=[
+                {"Setting Name": "Next Bake Date", "Value": "12/03/2026"},
+                {"Setting Name": "Store Status", "Value": "Open"},
+            ],
+            col1=["Setting Name", "Next Bake Date", "Store Status"],
+        )
+        sheet = FakeSheet({
+            "Settings": settings_ws,
+            "Subscribers": FakeWorksheet([]),
+            "Bread Subscriptions": FakeWorksheet([]),
+            "Menu": FakeWorksheet([]),
+        })
+
+        def fake_brevo(method, path, payload=None, api_key=None, timeout=15):
+            if path.startswith("contacts?"):
+                return 200, {"contacts": []}
+            if path.startswith("emailCampaigns?"):
+                return 200, {"campaigns": [{"id": 72, "name": "Fresh Menu: Aiara Bakery Sourdough - Dec 3, 2026"}]}
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        with patch.object(wa, "brevo_request", side_effect=fake_brevo):
+            res = wa.run_weekly_pipeline(sheet, force=False, api_key="test")
+
+        self.assertEqual(res["action"], "skipped")
+        self.assertIn("#72", res["reason"])
+        self.assertEqual(settings_ws.appended_rows, [["Last Drafted Bake Date", "12/03/2026"]])
+
+    def test_pipeline_creates_drafts_and_sends_only_test_emails_to_owner(self):
+        settings_ws = FakeWorksheet(
+            records=[
+                {"Setting Name": "Next Bake Date", "Value": "12/10/2026"},
+                {"Setting Name": "Last Drafted Bake Date", "Value": "12/03/2026"},
+                {"Setting Name": "Store Status", "Value": "Open"},
+                {"Setting Name": "WWS (Pickup) Info", "Value": "Friday 12/11 at Pickup"},
+            ],
+            col1=["Setting Name", "Next Bake Date", "Last Drafted Bake Date", "Store Status", "WWS (Pickup) Info"],
+        )
+        sheet = FakeSheet({
+            "Settings": settings_ws,
+            "Subscribers": FakeWorksheet([]),
+            "Bread Subscriptions": FakeWorksheet([]),
+            "Menu": FakeWorksheet([
+                {"Item Name": "Country Bread - Large", "Description": "Sifted wheat", "Price": "11", "Status": "Active", "VIP": "Yes"},
+            ]),
+        })
+
+        calls = []
+
+        def fake_brevo(method, path, payload=None, api_key=None, timeout=15):
+            calls.append((method, path, payload))
+            if path.startswith("contacts?"):
+                return 200, {"contacts": []}
+            if path.startswith("emailCampaigns?"):
+                return 200, {"campaigns": []}
+            if method == "POST" and path == "emailCampaigns":
+                return 201, {"id": 80 + len([c for c in calls if c[1] == "emailCampaigns"])}
+            if method == "POST" and path == "smtp/email":
+                # Verify EVERY transactional send goes ONLY to greg@aiarabakery.com
+                self.assertEqual(payload["to"], [{"email": "greg@aiarabakery.com"}])
+                return 201, {"messageId": "ok"}
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        with patch.object(wa, "brevo_request", side_effect=fake_brevo):
+            res = wa.run_weekly_pipeline(sheet, force=False, api_key="test")
+
+        self.assertEqual(res["action"], "drafted")
+        self.assertFalse(res["is_monthly_dues"])
+        self.assertEqual(len(res["campaigns"]), 2)
+        # Ensure sendNow was NEVER called!
+        self.assertFalse(any("sendNow" in p for _, p, _ in calls))
+        # Ensure 3 transactional emails sent to Greg (VIP test, Regular test, Audit report)
+        smtp_calls = [c for c in calls if c[1] == "smtp/email"]
+        self.assertEqual(len(smtp_calls), 3)
+        # Ensure Last Drafted Bake Date updated to 12/10/2026 in row 3
+        self.assertEqual(settings_ws.updated_cells, [(3, 2, "12/10/2026")])
+
+
+if __name__ == "__main__":
+    unittest.main()
