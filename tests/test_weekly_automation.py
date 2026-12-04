@@ -204,6 +204,69 @@ class TestWeeklyAutomation(unittest.TestCase):
         # Ensure Last Drafted Bake Date updated to 12/10/2026 in row 3
         self.assertEqual(settings_ws.updated_cells, [(3, 2, "12/10/2026")])
 
+    def test_has_paid_for_month(self):
+        ref = wa.parse_bake_date("12/04/2026")
+        self.assertTrue(wa.has_paid_for_month("12/01/2026", ref_dt=ref))
+        self.assertTrue(wa.has_paid_for_month("11/30/2026", ref_dt=ref))
+        self.assertFalse(wa.has_paid_for_month("11/02/2026", ref_dt=ref))
+        self.assertFalse(wa.has_paid_for_month("", ref_dt=ref))
+
+    def test_unsubscribe_brevo_contact_blacklists_existing_and_creates_if_missing(self):
+        calls = []
+
+        def fake_brevo(method, path, payload=None, api_key=None, timeout=15):
+            calls.append((method, path, payload))
+            if method == "PUT" and "missing" in path:
+                return 404, {"code": "document_not_found"}
+            return 204, {}
+
+        with patch.object(wa, "brevo_request", side_effect=fake_brevo):
+            wa.unsubscribe_brevo_contact("existing@example.com", api_key="test")
+            wa.unsubscribe_brevo_contact("missing@example.com", api_key="test")
+
+        self.assertEqual(calls[0][0], "PUT")
+        self.assertEqual(calls[0][2], {"emailBlacklisted": True})
+        self.assertEqual(calls[1][0], "PUT")
+        self.assertEqual(calls[2][0], "POST")
+        self.assertEqual(calls[2][2]["emailBlacklisted"], True)
+
+    def test_monthly_dues_only_fires_once_per_month(self):
+        settings_ws = FakeWorksheet(
+            records=[
+                {"Setting Name": "Next Bake Date", "Value": "12/06/2026"},
+                {"Setting Name": "Last Drafted Bake Date", "Value": "12/03/2026"},
+                {"Setting Name": "Last Monthly Dues Month", "Value": "2026-12"},
+                {"Setting Name": "Store Status", "Value": "Open"},
+            ],
+            col1=["Setting Name", "Next Bake Date", "Last Drafted Bake Date", "Last Monthly Dues Month", "Store Status"],
+        )
+        sheet = FakeSheet({
+            "Settings": settings_ws,
+            "Subscribers": FakeWorksheet([]),
+            "Bread Subscriptions": FakeWorksheet([]),
+            "Menu": FakeWorksheet([
+                {"Item Name": "Country Bread - Large", "Description": "Wheat", "Price": "11", "Status": "Active", "VIP": "Yes"},
+            ]),
+        })
+
+        def fake_brevo(method, path, payload=None, api_key=None, timeout=15):
+            if path.startswith("contacts?"):
+                return 200, {"contacts": []}
+            if path.startswith("emailCampaigns?"):
+                return 200, {"campaigns": []}
+            if method == "POST" and path == "emailCampaigns":
+                return 201, {"id": 91}
+            if method == "POST" and path == "smtp/email":
+                return 201, {"messageId": "ok"}
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        with patch.object(wa, "brevo_request", side_effect=fake_brevo):
+            res = wa.run_weekly_pipeline(sheet, force=False, api_key="test")
+
+        self.assertEqual(res["action"], "drafted")
+        self.assertFalse(res["is_monthly_dues"])
+        self.assertEqual(res["campaigns"][0]["list_id"], wa.LIST_VIP_ACTIVE)
+
 
 if __name__ == "__main__":
     unittest.main()

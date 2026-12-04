@@ -15,12 +15,19 @@
 </head>
 <body>
     <div class="card">
-        <h1>Unsubscribe</h1>
-        <p>Enter your email or phone to stop receiving bake notifications.</p>
-        <form method="POST">
-            <input type="text" name="contact" placeholder="Email or Phone Number" required>
-            <button type="submit">Remove Me From List</button>
-        </form>
+        {% if unsubscribed %}
+            <h1>You're Unsubscribed</h1>
+            <p>We've removed <strong>{{ email }}</strong> from our weekly bake emails.</p>
+            <p style="font-size: 0.9rem; color: #777;">Changed your mind? You can rejoin anytime on our website.</p>
+            <a href="/" style="display: inline-block; margin-top: 15px; background: #5d4037; color: white; text-decoration: none; padding: 12px 24px; font-weight: bold;">Back to Aiara Bakery</a>
+        {% else %}
+            <h1>Unsubscribe</h1>
+            <p>Enter your email to stop receiving weekly bake notifications.</p>
+            <form method="POST">
+                <input type="email" name="contact" value="{{ email }}" placeholder="Email Address" required>
+                <button type="submit">Remove Me From List</button>
+            </form>
+        {% endif %}
     </div>
 </body>
 </html>

@@ -275,6 +275,13 @@
                         </label>
                     </div>
 
+                    <div style="margin: -8px 0 18px 0; padding: 10px 14px; background: #fff; border: 1px solid #e5ddd5; border-radius: 4px;">
+                        <label class="subscription-label" style="font-weight: normal; font-size: 0.88rem; color: #555; line-height: 1.35;">
+                            <input type="checkbox" name="join_list" value="yes" checked>
+                            <span>Send me weekly bake menus &amp; updates <em style="color: #777;">(uncheck to opt out)</em></span>
+                        </label>
+                    </div>
+
                     <select name="logistics" id="logistics" required onchange="toggleLogistics()">
                         <option value="" disabled selected>Select Pickup Location...</option>
                         <option value="Clarksburg Resident (Pickup)">Clarksburg Resident (Pickup)</option>
@@ -325,6 +332,9 @@
                        style="margin-bottom: 15px; border: 1px solid rgba(255,255,255,0.3); background: rgba(255,255,255,0.1); color: white; border-radius: 4px; padding: 12px;">
                 <button type="submit" style="padding: 14px; background: transparent; color: white; border: 2px solid var(--accent-gold); font-size: 0.9rem; font-weight: bold; text-transform: uppercase; cursor: pointer; transition: 0.3s; width: 100%;">Notify Me</button>
             </form>
+            <p style="margin: 22px 0 0 0; font-size: 0.82rem; color: rgba(255,255,255,0.7);">
+                Already on the list? <a href="/unsubscribe" style="color: var(--accent-gold); text-decoration: underline;">Unsubscribe here</a>
+            </p>
         </div>
     </div>
 

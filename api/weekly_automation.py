@@ -142,6 +142,41 @@ def upsert_brevo_subscriber(email, list_ids=None, name=None, api_key=None):
     return {"status": st, "response": res}
 
 
+def unsubscribe_brevo_contact(email, api_key=None):
+    """Blacklist an email address in Brevo so it never receives future campaign emails."""
+    email = (email or "").strip().lower()
+    if not EMAIL_RE.match(email):
+        return None
+    st, res = brevo_request(
+        "PUT",
+        f"contacts/{urllib.parse.quote(email)}",
+        {"emailBlacklisted": True},
+        api_key=api_key,
+    )
+    if st == 404:
+        st, res = brevo_request(
+            "POST",
+            "contacts",
+            {"email": email, "emailBlacklisted": True, "updateEnabled": True},
+            api_key=api_key,
+        )
+    return {"status": st, "response": res}
+
+
+def has_paid_for_month(last_date_paid_str, ref_dt=None):
+    """Return True if Last Date Paid is within the reference month or the last 10 days of the prior month."""
+    if not last_date_paid_str:
+        return False
+    paid_dt = parse_bake_date(last_date_paid_str)
+    if not paid_dt:
+        return False
+    now = ref_dt or datetime.now(ZoneInfo("America/New_York"))
+    if paid_dt.year == now.year and paid_dt.month == now.month:
+        return True
+    # Also treat early payments made in the last 10 days of the previous month (e.g., Nov 30 for Dec) as paid!
+    return timedelta(days=0) <= (now - paid_dt) <= timedelta(days=10)
+
+
 def send_transactional_email(subject, html_content, recipient=OWNER_EMAIL, api_key=None):
     """Send an instant transactional email via Brevo SMTP API."""
     payload = {
@@ -535,7 +570,7 @@ def render_vip_email_html(bake_dt, deadline_dt, menu_items, settings, is_monthly
                 <h3>{escape(month_name)} Monthly Dues</h3>
                 <p style="margin: 0;">To lock in your guaranteed weekly loaf for {escape(month_name)}, please submit your <strong>$30.00</strong> flat-rate monthly dues via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>{SENDER_EMAIL}</strong>).</p>
                 <a href="{VENMO_URL}" class="venmo-btn">Pay $30 with Venmo</a>
-                <p style="font-size: 0.88rem; margin: 14px 0 0 0; color: #5d4037;">No Venmo? Zelle works great at <strong>{SENDER_EMAIL}</strong>&mdash;or simply reply if you&rsquo;d like to pause this month.</p>
+                <p style="font-size: 0.88rem; margin: 14px 0 0 0; color: #5d4037;">Already sent your {escape(month_name)} dues? Thank you&mdash;just lock in your loaf below! No Venmo? Zelle works great at <strong>{SENDER_EMAIL}</strong>, or reply to pause this month.</p>
             </div>
         """
         value_block = """
@@ -959,8 +994,10 @@ def run_weekly_pipeline(sheet, force=False, sync_only=False, api_key=None):
     deadline_dt = (bake_dt - timedelta(days=2)).replace(hour=20, minute=0, second=0, microsecond=0)
     menu_items = sheet.worksheet("Menu").get_all_records()
 
-    # First bake of the month (day 1-7) triggers Monthly VIP Dues (List 4) + Subscription Push (List 2 excl 4)
-    is_monthly_dues = bake_dt.day <= 7
+    # First bake of the month (day 1-7) triggers Monthly VIP Dues (List 4) + Subscription Push (List 2 excl 4) once per month
+    bake_month_key = bake_dt.strftime("%Y-%m")
+    last_dues_month = str(settings.get("Last Monthly Dues Month", "")).strip()
+    is_monthly_dues = (bake_dt.day <= 7) and (last_dues_month != bake_month_key)
     month_name = bake_dt.strftime("%B")
     bake_short = format_short_date(bake_dt)
     bake_year = bake_dt.strftime("%Y")
@@ -1054,6 +1091,8 @@ def run_weekly_pipeline(sheet, force=False, sync_only=False, api_key=None):
     # Record that this bake date has been drafted so the trigger won't double-fire
     if created_campaigns:
         upsert_setting_value(settings_ws, "Last Drafted Bake Date", next_bake_raw)
+        if is_monthly_dues:
+            upsert_setting_value(settings_ws, "Last Monthly Dues Month", bake_month_key)
 
     return {
         "action": "drafted",

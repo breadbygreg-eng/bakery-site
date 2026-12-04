@@ -424,8 +424,25 @@ def subscribe():
 
 @app.route('/unsubscribe', methods=['GET', 'POST'])
 def unsubscribe():
-    if request.method == 'POST': return redirect(url_for('home'))
-    return render_template('unsubscribe.html')
+    if request.method == 'POST':
+        contact = (request.form.get('contact') or '').strip().lower()
+        if contact:
+            try:
+                sheet = get_sheet()
+                sub_sheet = sheet.worksheet("Subscribers")
+                emails_col = sub_sheet.col_values(2)
+                for idx, val in enumerate(emails_col, start=1):
+                    if str(val).strip().lower() == contact:
+                        sub_sheet.update_cell(idx, 3, 'Unsubscribed')
+            except Exception as e:
+                print(f"Sheet Unsubscribe Error: {e}")
+            try:
+                weekly_automation.unsubscribe_brevo_contact(contact)
+            except Exception as be:
+                print(f"Brevo Unsubscribe Error: {be}")
+        return render_template('unsubscribe.html', email=contact, unsubscribed=True)
+    prefill = (request.args.get('email') or '').strip().lower()
+    return render_template('unsubscribe.html', email=prefill, unsubscribed=False)
 
 @app.route('/early-access')
 def early_access():
@@ -496,18 +513,36 @@ def vip_submit():
         ))
     except Exception as e: return f"Error: {e}"
 
-@app.route('/tasks/monthly-billing-blast')
+@app.route('/tasks/monthly-billing-blast', methods=['GET', 'POST'])
 def monthly_billing_blast():
+    """Manual-only follow-up reminder for unpaid VIPs (no longer auto-triggered on the 1st)."""
+    if not _is_authorized_task():
+        return jsonify({"error": "Unauthorized"}), 401
     try:
+        dry_run = request.args.get('dry_run', '').lower() in ('1', 'true', 'yes')
         sheet = get_sheet()
         subscribers = sheet.worksheet("Bread Subscriptions").get_all_records()
-        count = 0
+        reminded = []
+        skipped_paid = []
         for sub in subscribers:
-            if str(sub.get('Status', '')).strip().lower() == 'active':
-                send_monthly_billing_email(sub['Email'], sub.get('Name', 'VIP'))
-                count += 1
-        return f"Sent {count} reminders.", 200
-    except Exception as e: return f"Error: {e}", 500
+            email = str(sub.get('Email', '')).strip().lower()
+            status = str(sub.get('Status', '')).strip().lower()
+            if not email or status not in ('active', 'paused'):
+                continue
+            if weekly_automation.has_paid_for_month(sub.get('Last Date Paid', '')):
+                skipped_paid.append(email)
+                continue
+            if not dry_run:
+                send_monthly_billing_email(email, sub.get('Name', 'VIP'))
+            reminded.append(email)
+        return jsonify({
+            "dry_run": dry_run,
+            "reminded_count": len(reminded),
+            "reminded": reminded,
+            "skipped_paid": skipped_paid,
+        }), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 def _is_authorized_task():
     secret = os.environ.get('CRON_SECRET', '').strip()

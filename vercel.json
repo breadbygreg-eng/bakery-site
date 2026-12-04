@@ -21,10 +21,6 @@
   ],
   "crons": [
     {
-      "path": "/tasks/monthly-billing-blast",
-      "schedule": "0 12 1 * *"
-    },
-    {
       "path": "/tasks/weekly-check",
       "schedule": "0 14 * * *"
     }
