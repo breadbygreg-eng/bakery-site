@@ -6,14 +6,16 @@ import sys
 import json
 import re
 import urllib.request
-from flask import Flask, render_template, request, redirect, url_for, jsonify
+from flask import Flask, render_template, request, redirect, url_for, jsonify, send_from_directory
 import gspread
 from google.oauth2.service_account import Credentials
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import weekly_automation
 
-app = Flask(__name__, template_folder='../templates')
+STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static')
+app = Flask(__name__, template_folder='../templates', static_folder=STATIC_DIR, static_url_path='/static')
+app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 86400
 
 # --- LOGISTICS MAPPING ---
 LOGISTICS_MAP = {
@@ -22,6 +24,28 @@ LOGISTICS_MAP = {
     'WWS (Pickup)': 'wws_pickup_window',
     '8001 Woodmont (Front desk delivery)': 'woodmont_window'
 }
+
+def resolve_photo_url(photo_value):
+    """Normalize a Menu tab Photo cell into a safe web URL (bare filename -> /static/images/<file>)."""
+    raw = str(photo_value or '').strip()
+    if not raw:
+        return ''
+    if raw.startswith(('http://', 'https://', '/')):
+        return raw
+    safe_name = os.path.basename(raw)
+    if not safe_name or safe_name in ('.', '..'):
+        return ''
+    return f'/static/images/{safe_name}'
+
+def enrich_menu_items(items):
+    """Attach normalized tasting_notes and photo_url fields to Menu records without mutating inputs."""
+    enriched = []
+    for item in items:
+        copy = dict(item)
+        copy['tasting_notes'] = str(item.get('Tasting Notes') or '').strip()
+        copy['photo_url'] = resolve_photo_url(item.get('Photo') or item.get('Photo URL') or '')
+        enriched.append(copy)
+    return enriched
 
 def get_sheet():
     info = json.loads(os.environ.get('GOOGLE_SERVICE_ACCOUNT_JSON'))
@@ -335,7 +359,7 @@ def home():
     try:
         sheet = get_sheet()
         items = sheet.worksheet("Menu").get_all_records()
-        visible_items = [i for i in items if i.get('Status') == 'Active']
+        visible_items = enrich_menu_items([i for i in items if i.get('Status') == 'Active'])
         settings = {i['Setting Name']: i['Value'] for i in sheet.worksheet("Settings").get_all_records() if i.get('Setting Name')}
         bake_dt, deadline_dt, deadline_text = get_bake_settings()
         now_ny = datetime.now(ZoneInfo('America/New_York'))
@@ -444,12 +468,16 @@ def unsubscribe():
     prefill = (request.args.get('email') or '').strip().lower()
     return render_template('unsubscribe.html', email=prefill, unsubscribed=False)
 
+@app.route('/Bread_Pile.jpg')
+def bread_pile_image():
+    return send_from_directory(os.path.join(STATIC_DIR, 'images'), 'bread-pile.jpg')
+
 @app.route('/early-access')
 def early_access():
     try:
         sheet = get_sheet()
         items = sheet.worksheet("Menu").get_all_records()
-        visible_items = [i for i in items if i.get('Status') == 'Active']
+        visible_items = enrich_menu_items([i for i in items if i.get('Status') == 'Active'])
         settings = {i['Setting Name']: i['Value'] for i in sheet.worksheet("Settings").get_all_records() if i.get('Setting Name')}
         bake_dt, _, deadline_text = get_bake_settings()
         settings['Formatted Bake Date'], settings['Formatted Deadline'], settings['Store Status'] = f"{bake_dt.strftime('%B')} {bake_dt.day}", deadline_text, 'Open'
@@ -463,7 +491,7 @@ def early_access():
 def vip():
     try:
         sheet = get_sheet()
-        items = [i for i in sheet.worksheet("Menu").get_all_records() if i.get('Status') == 'Active' and str(i.get('VIP', '')).lower() != 'no']
+        items = enrich_menu_items([i for i in sheet.worksheet("Menu").get_all_records() if i.get('Status') == 'Active' and str(i.get('VIP', '')).lower() != 'no'])
         settings = {i['Setting Name']: i['Value'] for i in sheet.worksheet("Settings").get_all_records() if i.get('Setting Name')}
         bake_dt, _, _ = get_bake_settings()
         settings['Next Bake Date'] = f"{bake_dt.strftime('%B')} {bake_dt.day}"

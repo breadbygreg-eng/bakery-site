@@ -535,16 +535,18 @@ def render_vip_email_html(bake_dt, deadline_dt, menu_items, settings, is_monthly
         if str(item.get("VIP", "")).strip().lower() == "no":
             continue
         name = escape(str(item.get("Item Name", "")).strip())
+        tasting = escape(str(item.get("Tasting Notes", "")).strip())
         desc = escape(str(item.get("Description", "")).strip())
-        desc_html = f'<span class="item-desc">{desc}</span>' if desc else ""
+        tasting_html = f'<span style="display:block;font-size:0.88rem;color:#3d3530;margin-top:4px;">{tasting}</span>' if tasting else ""
+        desc_html = f'<span class="item-desc">{("Ingredients: " + desc) if tasting and desc else desc}</span>' if desc else ""
         if "multi-grain" in name.lower():
             premium_rows.append(
-                f'<tr><td style="padding-right: 12px;"><strong>{name}</strong>{desc_html}</td>'
+                f'<tr><td style="padding-right: 12px;"><strong>{name}</strong>{tasting_html}{desc_html}</td>'
                 f'<td align="right"><span class="tag-upgrade">+$4.00 VIP Upgrade</span></td></tr>'
             )
         else:
             included_rows.append(
-                f'<tr><td style="padding-right: 12px;"><strong>{name}</strong>{desc_html}</td>'
+                f'<tr><td style="padding-right: 12px;"><strong>{name}</strong>{tasting_html}{desc_html}</td>'
                 f'<td align="right"><span class="tag-included">Included</span></td></tr>'
             )
 
@@ -698,11 +700,13 @@ def render_regular_email_html(bake_dt, deadline_dt, menu_items, settings, emphas
         if str(item.get("Status", "")).strip() != "Active":
             continue
         name = escape(str(item.get("Item Name", "")).strip())
+        tasting = escape(str(item.get("Tasting Notes", "")).strip())
         desc = escape(str(item.get("Description", "")).strip())
         price = escape(format_price(item.get("Price", "")))
-        desc_html = f'<span class="item-desc">{desc}</span>' if desc else ""
+        tasting_html = f'<span style="display:block;font-size:0.88rem;color:#3d3530;margin-top:4px;">{tasting}</span>' if tasting else ""
+        desc_html = f'<span class="item-desc">{("Ingredients: " + desc) if tasting and desc else desc}</span>' if desc else ""
         menu_rows.append(
-            f'<tr><td><strong>{name}</strong>{desc_html}</td><td class="price">{price}</td></tr>'
+            f'<tr><td><strong>{name}</strong>{tasting_html}{desc_html}</td><td class="price">{price}</td></tr>'
         )
 
     pickup_html = "".join(

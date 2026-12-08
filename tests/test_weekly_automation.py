@@ -267,6 +267,118 @@ class TestWeeklyAutomation(unittest.TestCase):
         self.assertFalse(res["is_monthly_dues"])
         self.assertEqual(res["campaigns"][0]["list_id"], wa.LIST_VIP_ACTIVE)
 
+    def test_render_html_templates_with_tasting_notes(self):
+        bake_dt = wa.parse_bake_date("12/10/2026")
+        deadline_dt = wa.parse_bake_date("12/08/2026")
+        menu = [
+            {
+                "Item Name": "Farmers Bread",
+                "Description": "Sifted Organic Wheat Flour, Water, Organic Whole Rye Flour",
+                "Tasting Notes": "Chewy and spongy with an amazing crust.",
+                "Price": "12",
+                "Status": "Active",
+                "VIP": "Yes",
+            },
+        ]
+        settings = {"WWS (Pickup) Info": "Friday 12/11 at Pickup"}
+        vip_html = wa.render_vip_email_html(bake_dt, deadline_dt, menu, settings)
+        reg_html = wa.render_regular_email_html(bake_dt, deadline_dt, menu, settings)
+        self.assertIn("Chewy and spongy with an amazing crust.", vip_html)
+        self.assertIn("Ingredients: Sifted Organic Wheat Flour", vip_html)
+        self.assertIn("Chewy and spongy with an amazing crust.", reg_html)
+        self.assertIn("Ingredients: Sifted Organic Wheat Flour", reg_html)
+
+
+class TestMenuPhotosAndTastingNotes(unittest.TestCase):
+    def setUp(self):
+        import index as app_mod  # noqa: E402
+        self.app_mod = app_mod
+        self.client = app_mod.app.test_client()
+
+    def test_resolve_photo_url_and_enrich_menu_items(self):
+        r = self.app_mod.resolve_photo_url
+        self.assertEqual(r(""), "")
+        self.assertEqual(r("country-bread.jpg"), "/static/images/country-bread.jpg")
+        self.assertEqual(r("../secret/country-bread.jpg"), "/static/images/country-bread.jpg")
+        self.assertEqual(r("/static/images/whole-wheat.jpg"), "/static/images/whole-wheat.jpg")
+        self.assertEqual(r("https://example.com/loaf.jpg"), "https://example.com/loaf.jpg")
+
+        items = [
+            {"Item Name": "Country Bread - Large", "Description": "Flour, Water", "Tasting Notes": "Crisp crust", "Photo": "country-bread.jpg"},
+            {"Item Name": "Farmers Bread", "Description": "Rye, Wheat", "Tasting Notes": "Chewy & spongy", "Photo": ""},
+        ]
+        enriched = self.app_mod.enrich_menu_items(items)
+        self.assertEqual(enriched[0]["photo_url"], "/static/images/country-bread.jpg")
+        self.assertEqual(enriched[0]["tasting_notes"], "Crisp crust")
+        self.assertEqual(enriched[1]["photo_url"], "")
+        self.assertEqual(enriched[1]["tasting_notes"], "Chewy & spongy")
+        # Ensure original dicts were not mutated
+        self.assertNotIn("photo_url", items[0])
+
+    def test_home_and_vip_render_tasting_notes_photos_and_lightbox(self):
+        fake_menu = [
+            {
+                "Item Name": "Country Bread - Large",
+                "Description": "Sifted Wheat, Water, Salt",
+                "Price": "11",
+                "Status": "Active",
+                "VIP": "Yes",
+                "Remaining": "5",
+                "Tasting Notes": "Airy open crumb with crackling crust.",
+                "Photo": "country-bread.jpg",
+            },
+            {
+                "Item Name": "Farmers Bread",
+                "Description": "Sifted Wheat, Whole Rye, Water",
+                "Price": "12",
+                "Status": "Active",
+                "VIP": "Yes",
+                "Remaining": "4",
+                "Tasting Notes": "Chewy and spongy with an amazing crust.",
+                "Photo": "",
+            },
+        ]
+        fake_settings = [
+            {"Setting Name": "Next Bake Date", "Value": "12/10/2026"},
+            {"Setting Name": "Store Status", "Value": "Open"},
+            {"Setting Name": "Pickup Windows", "Value": "By appointment"},
+            {"Setting Name": "DC Pickup Windows", "Value": "Friday 12/11"},
+            {"Setting Name": "WWS (Pickup) Info", "Value": "Friday 12/11 at Pickup"},
+            {"Setting Name": "8001 Woodmont (Front desk delivery)", "Value": "Friday 12/11 at 4:00 PM"},
+        ]
+        fake_sheet = FakeSheet({
+            "Menu": FakeWorksheet(fake_menu),
+            "Settings": FakeWorksheet(fake_settings),
+        })
+
+        with patch.object(self.app_mod, "get_sheet", return_value=fake_sheet):
+            home_resp = self.client.get("/")
+            vip_resp = self.client.get("/vip")
+
+        for resp in (home_resp, vip_resp):
+            self.assertEqual(resp.status_code, 200)
+            body = resp.get_data(as_text=True)
+            self.assertIn("Airy open crumb with crackling crust.", body)
+            self.assertIn("Chewy and spongy with an amazing crust.", body)
+            self.assertIn("/static/images/country-bread.jpg", body)
+            self.assertIn('id="photoLightbox"', body)
+            # Only Country Bread has a photo; Farmers Bread renders without a broken thumbnail
+            self.assertEqual(body.count('class="item-thumb-btn"'), 1)
+
+    def test_static_images_and_bread_pile_served(self):
+        for path in (
+            "/static/images/country-bread.jpg",
+            "/static/images/whole-wheat.jpg",
+            "/static/images/chocolate-cherry.jpg",
+            "/static/images/artisan-boule.jpg",
+            "/Bread_Pile.jpg",
+        ):
+            resp = self.client.get(path)
+            self.assertEqual(resp.status_code, 200, f"Failed to serve {path}")
+            self.assertTrue(len(resp.data) > 10000)
+            resp.close()
+
 
 if __name__ == "__main__":
     unittest.main()
+

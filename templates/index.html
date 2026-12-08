@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Aiara Bakery | Artisan Sourdough</title>
+    <meta name="description" content="Small-batch organic artisan sourdough bread baked in Clarksburg, MD. 32-36 hour fermentation, zero preservatives, locally grown organic grains.">
     <!-- Brand Fonts -->
     <link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:ital,wght@0,400;0,700;1,700&family=Lato:wght@400;700&display=swap" rel="stylesheet">
     <style>
@@ -12,6 +13,8 @@
             --accent-gold: #d4a373;
             --cream-bg: #fdfaf5;
             --alert-amber: #b36b00;
+            --ink-body: #3b312b;
+            --ink-muted: #7a7068;
         }
 
         body { 
@@ -23,7 +26,7 @@
             min-height: 100vh;
         }
 
-        .container { max-width: 600px; margin: 0 auto; padding: 40px 20px; }
+        .container { max-width: 680px; margin: 0 auto; padding: 40px 20px; }
 
         header { text-align: center; margin-bottom: 30px; }
         header h1 { 
@@ -102,26 +105,195 @@
         .item { 
             display: flex; 
             justify-content: space-between; 
-            align-items: center; 
-            padding: 15px 0; 
-            border-bottom: 1px solid #f0f0f0;
+            align-items: flex-start; 
+            gap: 16px;
+            padding: 18px 0; 
+            border-bottom: 1px solid #f0ece7;
+        }
+        .item:last-child { border-bottom: none; padding-bottom: 4px; }
+
+        .item-thumb-btn {
+            position: relative;
+            flex-shrink: 0;
+            width: 92px;
+            height: 92px;
+            padding: 0;
+            margin: 0;
+            border: 1px solid #e4dad0;
+            border-radius: 6px;
+            overflow: hidden;
+            background: var(--cream-bg);
+            cursor: pointer;
+            box-shadow: 0 2px 6px rgba(93, 64, 55, 0.12);
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+        .item-thumb-btn:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 5px 14px rgba(93, 64, 55, 0.22);
+        }
+        .item-thumb-btn img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+            transition: transform 0.25s ease;
+        }
+        .item-thumb-btn:hover img { transform: scale(1.05); }
+        .thumb-zoom {
+            position: absolute;
+            right: 5px;
+            bottom: 5px;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: rgba(44, 30, 22, 0.72);
+            color: #fff;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
         }
 
-        .item-details { flex-grow: 1; padding-right: 15px; }
+        .item-details { flex-grow: 1; min-width: 0; }
+        .item-name {
+            font-family: 'Roboto Slab', serif;
+            font-size: 1.08rem;
+            color: var(--primary-brown);
+            display: block;
+            line-height: 1.3;
+        }
+        .tasting-notes {
+            margin: 5px 0 6px 0;
+            font-size: 0.91rem;
+            line-height: 1.5;
+            color: var(--ink-body);
+        }
+        .ingredients-line {
+            display: block;
+            font-size: 0.78rem;
+            line-height: 1.45;
+            color: var(--ink-muted);
+            font-style: italic;
+            margin-top: 3px;
+        }
+        .ingredients-label {
+            font-style: normal;
+            font-weight: bold;
+            color: #6b5d54;
+        }
 
         .item-actions {
             display: flex;
             align-items: center; 
             justify-content: flex-end;
-            min-width: 140px;
+            flex-shrink: 0;
+            min-width: 132px;
+            padding-top: 2px;
         }
 
         .price-tag { 
             font-weight: bold; 
             color: var(--primary-brown); 
-            margin: 0 15px 0 0; 
+            margin: 0 12px 0 0; 
             font-size: 1.1rem;
             line-height: 1;
+            white-space: nowrap;
+        }
+
+        .lightbox {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(22, 16, 12, 0.84);
+            backdrop-filter: blur(4px);
+            z-index: 1100;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            box-sizing: border-box;
+        }
+        .lightbox.open { display: flex; }
+        .lightbox-card {
+            position: relative;
+            background: #fff;
+            color: var(--ink-body);
+            max-width: 540px;
+            width: 100%;
+            border-radius: 6px;
+            overflow: hidden;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+        }
+        .lightbox-close {
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            width: 36px;
+            height: 36px;
+            padding: 0;
+            border-radius: 50%;
+            border: none;
+            background: rgba(34, 24, 18, 0.78);
+            color: #fff;
+            font-size: 1.35rem;
+            line-height: 1;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: 'Lato', sans-serif;
+            text-transform: none;
+            letter-spacing: 0;
+            z-index: 2;
+        }
+        .lightbox-close:hover { background: var(--primary-brown); }
+        .lightbox-img-wrap {
+            background: #1e1612;
+            max-height: 62vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+        }
+        .lightbox-img-wrap img {
+            width: 100%;
+            max-height: 62vh;
+            object-fit: contain;
+            display: block;
+        }
+        .lightbox-body {
+            padding: 20px 24px 22px 24px;
+            background: var(--cream-bg);
+            border-top: 3px solid var(--accent-gold);
+        }
+        .lightbox-body h3 {
+            font-family: 'Roboto Slab', serif;
+            color: var(--primary-brown);
+            margin: 0 0 8px 0;
+            font-size: 1.25rem;
+        }
+        .lightbox-body p {
+            margin: 0 0 8px 0;
+            font-size: 0.94rem;
+            line-height: 1.5;
+            color: var(--ink-body);
+        }
+        .lightbox-body .lightbox-ingredients {
+            margin: 0;
+            font-size: 0.8rem;
+            color: var(--ink-muted);
+            font-style: italic;
+        }
+
+        @media (max-width: 520px) {
+            .menu-section, .faq-section, .order-form { padding: 22px 18px; }
+            .item { flex-wrap: wrap; gap: 12px; }
+            .item-thumb-btn { width: 76px; height: 76px; }
+            .item-actions {
+                width: 100%;
+                justify-content: flex-end;
+                padding-top: 4px;
+            }
+            .item-actions .qty-select { width: 92px; }
         }
 
         select {
@@ -182,7 +354,7 @@
             flex-shrink: 0;
         }
 
-        button { 
+        button:not(.item-thumb-btn):not(.lightbox-close) { 
             width: 100%; padding: 20px; background: var(--primary-brown); color: white; 
             border: none; font-weight: bold; text-transform: uppercase; letter-spacing: 1.5px; 
             cursor: pointer; font-family: 'Roboto Slab', serif;
@@ -232,14 +404,33 @@
             <h2>This Week's Menu</h2>
             {% for item in items %}
             <div class="item">
+                {% if item.photo_url %}
+                <button type="button"
+                        class="item-thumb-btn"
+                        aria-label="View photo of {{ item['Item Name'] }}"
+                        data-photo="{{ item.photo_url }}"
+                        data-name="{{ item['Item Name'] }}"
+                        data-tasting="{{ item.tasting_notes }}"
+                        data-ingredients="{{ item['Description'] }}">
+                    <img src="{{ item.photo_url }}" alt="{{ item['Item Name'] }}" loading="lazy">
+                    <span class="thumb-zoom" aria-hidden="true">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                    </span>
+                </button>
+                {% endif %}
                 <div class="item-details">
-                    <strong style="font-size: 1.05rem;">{{ item['Item Name'] }}</strong><br>
-                    <small style="color: #666; font-style: italic;">{{ item['Description'] }}</small>
+                    <strong class="item-name">{{ item['Item Name'] }}</strong>
+                    {% if item.tasting_notes %}
+                    <p class="tasting-notes">{{ item.tasting_notes }}</p>
+                    {% endif %}
+                    {% if item['Description'] %}
+                    <small class="ingredients-line">{% if item.tasting_notes %}<span class="ingredients-label">Ingredients:</span> {% endif %}{{ item['Description'] }}</small>
+                    {% endif %}
                 </div>
                 <div class="item-actions">
                     <span class="price-tag">${{ item['Price'] }}</span>
                     {% if item['Remaining']|int > 0 %}
-                        <select class="qty-select" data-name="{{ item['Item Name'] }}" data-price="{{ item['Price'] }}">
+                        <select class="qty-select" data-name="{{ item['Item Name'] }}" data-price="{{ item['Price'] }}" aria-label="Quantity for {{ item['Item Name'] }}">
                             <option value="0">0</option>
                             {% for i in range(1, 6) %}
                                 {% if i <= item['Remaining']|int %}<option value="{{ i }}">{{ i }}</option>{% endif %}
@@ -346,7 +537,61 @@
         </div>
     </div>
 
+    <div id="photoLightbox" class="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle" aria-hidden="true">
+        <div class="lightbox-card">
+            <button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close photo">&times;</button>
+            <div class="lightbox-img-wrap">
+                <img id="lightboxImg" src="" alt="">
+            </div>
+            <div class="lightbox-body">
+                <h3 id="lightboxTitle"></h3>
+                <p id="lightboxTasting"></p>
+                <p id="lightboxIngredients" class="lightbox-ingredients"></p>
+            </div>
+        </div>
+    </div>
+
     <script>
+        (function setupPhotoLightbox() {
+            const box = document.getElementById('photoLightbox');
+            const img = document.getElementById('lightboxImg');
+            const title = document.getElementById('lightboxTitle');
+            const tasting = document.getElementById('lightboxTasting');
+            const ingredients = document.getElementById('lightboxIngredients');
+            const closeBtn = document.getElementById('lightboxClose');
+            if (!box) return;
+
+            function openBox(btn) {
+                img.src = btn.getAttribute('data-photo') || '';
+                img.alt = btn.getAttribute('data-name') || 'Artisan Sourdough Loaf';
+                title.textContent = btn.getAttribute('data-name') || '';
+                const notesText = (btn.getAttribute('data-tasting') || '').trim();
+                const ingText = (btn.getAttribute('data-ingredients') || '').trim();
+                tasting.textContent = notesText;
+                tasting.style.display = notesText ? 'block' : 'none';
+                ingredients.textContent = ingText ? ('Ingredients: ' + ingText) : '';
+                ingredients.style.display = ingText ? 'block' : 'none';
+                box.classList.add('open');
+                box.setAttribute('aria-hidden', 'false');
+                document.body.style.overflow = 'hidden';
+            }
+
+            function closeBox() {
+                box.classList.remove('open');
+                box.setAttribute('aria-hidden', 'true');
+                document.body.style.overflow = '';
+            }
+
+            document.querySelectorAll('.item-thumb-btn').forEach(btn => {
+                btn.addEventListener('click', () => openBox(btn));
+            });
+            closeBtn.addEventListener('click', closeBox);
+            box.addEventListener('click', (e) => { if (e.target === box) closeBox(); });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && box.classList.contains('open')) closeBox();
+            });
+        })();
+
         function toggleLogistics() {
             const val = document.getElementById('logistics').value;
             
