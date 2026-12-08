@@ -369,6 +369,8 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
         for path in (
             "/static/images/country-bread.jpg",
             "/static/images/whole-wheat.jpg",
+            "/static/images/whole-wheat-sandwich.jpg",
+            "/static/images/multigrain-sandwich.jpg",
             "/static/images/chocolate-cherry.jpg",
             "/static/images/artisan-boule.jpg",
             "/Bread_Pile.jpg",
