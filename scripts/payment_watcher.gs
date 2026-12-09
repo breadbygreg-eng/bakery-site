@@ -244,14 +244,22 @@ function parsePaymentEmail(msg) {
 
 function _parseVenmoPayment_(from, cleanSubject, body, msg) {
   const isVenmoSender = /venmo@venmo\.com/i.test(from) || /From:\s*Venmo\s*<venmo@venmo\.com>/i.test(body);
-  const subjMatch = cleanSubject.match(/^(.+?)\s+paid\s+you\s+\$([\d,]+(?:\.\d{1,2})?)$/i);
 
-  if (!isVenmoSender && !subjMatch) {
+  // Verify it's truly an incoming credit (never an outgoing payment, request, or security email)
+  if (/^You\s+paid\b|requested \$|charged you|remembered device|verify your email/i.test(cleanSubject)) {
     return null;
   }
 
-  // Verify it's truly an incoming credit (not a request/charge/outgoing payment)
-  if (/requested \$|charged you|You paid /i.test(cleanSubject)) {
+  // Real Venmo incoming subject formats:
+  //   1. "<Name> paid you $11.00"
+  //   2. "<Name> paid your $12.00 request"
+  //   3. "<Name> paid $20.00 to your Venmo account..."
+  const subjMatch =
+    cleanSubject.match(/^(.+?)\s+paid\s+you\s+\$([\d,]+(?:\.\d{1,2})?)$/i) ||
+    cleanSubject.match(/^(.+?)\s+paid\s+your\s+\$([\d,]+(?:\.\d{1,2})?)\s+request$/i) ||
+    cleanSubject.match(/^(.+?)\s+paid\s+\$([\d,]+(?:\.\d{1,2})?)\s+to\s+your\s+Venmo\s+account\b/i);
+
+  if (!isVenmoSender && !subjMatch) {
     return null;
   }
 

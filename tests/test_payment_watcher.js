@@ -159,6 +159,41 @@ Payment ID: 3997175270960612874`,
   assert.equal(parsed.amount, 9.0);
   assert.equal(parsed.memo, '🍞 Country bread');
   assert.equal(parsed.referenceId, '3997175270960612874');
+
+  // Venmo fulfilled request format
+  const reqPaid = api.parsePaymentEmail({
+    id: 'msg-venmo-req-1',
+    from: 'Venmo <venmo@venmo.com>',
+    subject: 'Joshua Bryant paid your $12.00 request',
+    date: new Date('2026-12-08T15:00:00Z'),
+    body: 'Joshua Bryant paid your request.',
+  });
+  assert.ok(reqPaid);
+  assert.equal(reqPaid.source, 'Venmo');
+  assert.equal(reqPaid.payerName, 'Joshua Bryant');
+  assert.equal(reqPaid.amount, 12.0);
+
+  // Venmo "paid $X to your Venmo account" format
+  const acctPaid = api.parsePaymentEmail({
+    id: 'msg-venmo-acct-1',
+    from: 'Venmo <venmo@venmo.com>',
+    subject: 'Justin Willits paid $20.00 to your Venmo account. Leave it in Venmo or transfer it to your bank account.',
+    date: new Date('2026-12-08T15:00:00Z'),
+    body: 'Justin Willits paid you.',
+  });
+  assert.ok(acctPaid);
+  assert.equal(acctPaid.source, 'Venmo');
+  assert.equal(acctPaid.payerName, 'Justin Willits');
+  assert.equal(acctPaid.amount, 20.0);
+
+  // Outgoing Venmo payment -> ignored
+  assert.equal(api.parsePaymentEmail({
+    id: 'msg-venmo-out-1',
+    from: 'Venmo <venmo@venmo.com>',
+    subject: 'You paid Kathryn Sandstrom $50.00',
+    date: new Date('2026-12-08T15:00:00Z'),
+    body: 'You paid Kathryn Sandstrom',
+  }), null);
 });
 
 test('parses Zelle alerts across bank formats and ignores outgoing/non-payment emails', () => {
