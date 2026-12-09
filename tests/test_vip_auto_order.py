@@ -1,0 +1,233 @@
+import os
+import sys
+import unittest
+from datetime import datetime
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO_ROOT, "api"))
+
+import vip_auto_order as vao  # noqa: E402
+import weekly_automation as wa  # noqa: E402
+
+NY = ZoneInfo("America/New_York")
+
+
+class FakeWorksheet:
+    def __init__(self, headers=None, records=None):
+        self.headers = list(headers or [])
+        self.records = [dict(r) for r in (records or [])]
+        self.updated_cells = []
+        self.appended_rows = []
+
+    def row_values(self, row_idx):
+        if row_idx == 1:
+            return list(self.headers)
+        return []
+
+    def col_values(self, col_idx):
+        if col_idx < 1:
+            return []
+        header = self.headers[col_idx - 1] if col_idx <= len(self.headers) else None
+        if not header:
+            return []
+        return [header] + [r.get(header, "") for r in self.records]
+
+    def get_all_records(self):
+        return [dict(r) for r in self.records]
+
+    def update_cell(self, row, col, val):
+        self.updated_cells.append((row, col, val))
+        if row == 1:
+            while len(self.headers) < col:
+                self.headers.append("")
+            self.headers[col - 1] = val
+        elif row >= 2:
+            rec_idx = row - 2
+            if rec_idx < len(self.records) and col <= len(self.headers):
+                self.records[rec_idx][self.headers[col - 1]] = val
+
+    def append_row(self, values, value_input_option="USER_ENTERED"):
+        self.appended_rows.append(list(values))
+
+
+class FakeSheet:
+    def __init__(self, tabs):
+        self.tabs = tabs
+
+    def worksheet(self, name):
+        return self.tabs[name]
+
+
+class TestVipAutoOrder(unittest.TestCase):
+    def _make_base_sheet(self, extra_settings=None, subs=None, orders=None, menu=None):
+        settings_rows = [
+            {"Setting Name": "Current Bake Start", "Value": "12/06/2026"},
+            {"Setting Name": "Next Bake Date", "Value": "12/10/2026"},
+            {"Setting Name": "Store Status", "Value": "Open"},
+            {"Setting Name": "Pickup Windows", "Value": "Upon appointment only"},
+            {"Setting Name": "WWS (Pickup) Info", "Value": "Friday 12/11 at Pickup"},
+            {"Setting Name": "DC Pickup Windows", "Value": "Saturday 12/12"},
+            {"Setting Name": "8001 Woodmont (Front desk delivery)", "Value": "Friday 12/11 at 4:00 PM"},
+        ]
+        if extra_settings:
+            settings_rows.extend(extra_settings)
+
+        settings_ws = FakeWorksheet(headers=["Setting Name", "Value"], records=settings_rows)
+        subs_ws = FakeWorksheet(
+            headers=["Name", "Email", "Status", "Last Date Paid", "Last Loaf", "Last Delivery"],
+            records=subs or [],
+        )
+        orders_ws = FakeWorksheet(
+            headers=[
+                "Timestamp", "Name", "Email", "Order Summary", "Logistics",
+                "Logistics Details", "Subscription", "Notes", "Total", "Payment Status",
+            ],
+            records=orders or [],
+        )
+        menu_ws = FakeWorksheet(
+            headers=["Item Name", "Status"],
+            records=menu if menu is not None else [
+                {"Item Name": "Country Bread - Large", "Status": "Active"},
+                {"Item Name": "100% Whole Wheat - Large", "Status": "Active"},
+                {"Item Name": "Multi-grain Sandwich Loaf", "Status": "Active"},
+            ],
+        )
+        return FakeSheet({
+            "Settings": settings_ws,
+            "Bread Subscriptions": subs_ws,
+            "Orders": orders_ws,
+            "Menu": menu_ws,
+        })
+
+    def test_record_vip_last_order_creates_columns_and_updates_row(self):
+        subs_ws = FakeWorksheet(
+            headers=["Name", "Email", "Status", "Last Date Paid"],
+            records=[
+                {"Name": "Drew Sample", "Email": "dsample@washingtonwaldorf.org", "Status": "Active", "Last Date Paid": "12/01/2026"},
+            ],
+        )
+        sheet = FakeSheet({"Bread Subscriptions": subs_ws})
+
+        updated = vao.record_vip_last_order(
+            sheet,
+            "dsample@washingtonwaldorf.org",
+            "1x Country Bread - Large ([SIZE UNKNOWN])",
+            "WWS (Pickup)",
+        )
+        self.assertTrue(updated)
+        self.assertEqual(subs_ws.headers, ["Name", "Email", "Status", "Last Date Paid", "Last Loaf", "Last Delivery"])
+        self.assertEqual(subs_ws.records[0]["Last Loaf"], "1x Country Bread - Large")
+        self.assertEqual(subs_ws.records[0]["Last Delivery"], "WWS (Pickup)")
+
+    def test_skips_before_one_hour_past_deadline(self):
+        # Bake Date = Thu 12/10 -> Deadline = Tue 12/08 8:00 PM -> Auto-order = Tue 12/08 9:00 PM
+        sheet = self._make_base_sheet(subs=[
+            {"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"},
+        ])
+        sent = []
+        now = datetime(2026, 12, 8, 20, 45, tzinfo=NY)  # 8:45 PM (15 min too early!)
+        res = vao.run_vip_auto_order(sheet, lambda *a, **k: sent.append((a, k)), now_ny=now)
+
+        self.assertEqual(res["action"], "skipped")
+        self.assertIn("1 hour past deadline", res["reason"])
+        self.assertEqual(len(sent), 0)
+        self.assertEqual(len(sheet.worksheet("Orders").appended_rows), 0)
+
+    def test_auto_orders_missing_active_vips_with_fresh_delivery_window_and_backfill(self):
+        sheet = self._make_base_sheet(
+            subs=[
+                # Active, already ordered this week -> skip
+                {"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"},
+                # Active, did NOT order, has Last Loaf & Last Delivery -> auto-order with THIS week's window!
+                {"Name": "Enrique", "Email": "enrique@example.com", "Status": "Active", "Last Loaf": "1x Multi-grain Sandwich Loaf", "Last Delivery": "8001 Woodmont (Front desk delivery)"},
+                # Active, blank Last Loaf -> backfill from last week's Orders row and auto-order!
+                {"Name": "Paige", "Email": "paige@example.com", "Status": "Active", "Last Loaf": "", "Last Delivery": ""},
+                # Active, never ordered before -> skip and report!
+                {"Name": "New VIP", "Email": "newvip@example.com", "Status": "Active", "Last Loaf": "", "Last Delivery": ""},
+                # Paused -> ignore completely!
+                {"Name": "Joshua", "Email": "joshua@example.com", "Status": "Paused", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "Washington, DC 29th St NW"},
+            ],
+            orders=[
+                # Drew's order from THIS week (12/07)
+                {"Timestamp": "12/07/2026 10:15:00", "Name": "Drew", "Email": "drew@example.com", "Order Summary": "1x Country Bread - Large", "Logistics": "WWS (Pickup)", "Logistics Details": "Friday 12/11 at Pickup"},
+                # Paige's older order from LAST week (12/01) -> should be backfilled!
+                {"Timestamp": "12/01/2026 14:00:00", "Name": "Paige", "Email": "paige@example.com", "Order Summary": "1x 100% Whole Wheat - Large ([SIZE UNKNOWN])", "Logistics": "WWS (Pickup)", "Logistics Details": "Friday 12/4 at Pickup"},
+            ],
+        )
+
+        vip_emails = []
+        greg_summaries = []
+
+        def fake_send_vip(subject, recipient, name=None, **kwargs):
+            vip_emails.append({"subject": subject, "recipient": recipient, "name": name, **kwargs})
+
+        now = datetime(2026, 12, 8, 21, 5, tzinfo=NY)  # Tue 9:05 PM (1h 5m past 8 PM deadline!)
+        with patch.object(wa, "send_transactional_email", side_effect=lambda s, h, **k: greg_summaries.append((s, h))):
+            res = vao.run_vip_auto_order(sheet, fake_send_vip, now_ny=now)
+
+        self.assertEqual(res["action"], "auto_ordered")
+        self.assertEqual(res["auto_ordered_count"], 2)
+        self.assertEqual(res["already_ordered_count"], 1)
+        self.assertEqual(len(res["skipped_no_history"]), 1)
+        self.assertEqual(res["skipped_no_history"][0]["email"], "newvip@example.com")
+
+        # Check Enrique (Multi-grain -> Paid (Pending $4), Woodmont fresh 12/11 window)
+        enrique_email = next(e for e in vip_emails if e["recipient"] == "enrique@example.com")
+        self.assertEqual(enrique_email["order_summary"], "1x Multi-grain Sandwich Loaf")
+        self.assertEqual(enrique_email["logistics"], "8001 Woodmont (Front desk delivery)")
+        self.assertEqual(enrique_email["logistics_details"], "Friday 12/11 at 4:00 PM")
+
+        # Check Paige (backfilled from 12/01 order, gets FRESH 12/11 window — NOT stale 12/4!)
+        paige_email = next(e for e in vip_emails if e["recipient"] == "paige@example.com")
+        self.assertEqual(paige_email["order_summary"], "1x 100% Whole Wheat - Large")
+        self.assertEqual(paige_email["logistics"], "WWS (Pickup)")
+        self.assertEqual(paige_email["logistics_details"], "Friday 12/11 at Pickup")
+
+        # Verify Orders sheet received 2 rows with right payment statuses
+        appended = sheet.worksheet("Orders").appended_rows
+        self.assertEqual(len(appended), 2)
+        self.assertEqual(appended[0][2], "enrique@example.com")
+        self.assertEqual(appended[0][9], "Paid (Pending $4)")
+        self.assertEqual(appended[1][2], "paige@example.com")
+        self.assertEqual(appended[1][9], "Paid")
+
+        # Verify Paige's Last Loaf & Last Delivery were backfilled into Bread Subscriptions
+        paige_row = next(r for r in sheet.worksheet("Bread Subscriptions").records if r["Email"] == "paige@example.com")
+        self.assertEqual(paige_row["Last Loaf"], "1x 100% Whole Wheat - Large")
+        self.assertEqual(paige_row["Last Delivery"], "WWS (Pickup)")
+
+        # Verify Last Auto-Order Bake Date recorded & Greg summary sent
+        self.assertEqual(sheet.worksheet("Settings").appended_rows, [["Last Auto-Order Bake Date", "12/10/2026"]])
+        self.assertEqual(len(greg_summaries), 1)
+        self.assertIn("New VIP", greg_summaries[0][1])
+
+    def test_dedupes_if_already_ran_for_bake_date(self):
+        sheet = self._make_base_sheet(
+            extra_settings=[{"Setting Name": "Last Auto-Order Bake Date", "Value": "12/10/2026"}],
+            subs=[{"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"}],
+        )
+        now = datetime(2026, 12, 8, 22, 0, tzinfo=NY)
+        res = vao.run_vip_auto_order(sheet, lambda *a, **k: None, now_ny=now)
+        self.assertEqual(res["action"], "skipped")
+        self.assertIn("already processed", res["reason"])
+
+    def test_dry_run_makes_no_writes_and_sends_no_emails(self):
+        sheet = self._make_base_sheet(subs=[
+            {"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"},
+        ])
+        sent = []
+        now = datetime(2026, 12, 8, 21, 10, tzinfo=NY)
+        with patch.object(wa, "send_transactional_email", side_effect=lambda *a, **k: sent.append("greg")):
+            res = vao.run_vip_auto_order(sheet, lambda *a, **k: sent.append("vip"), now_ny=now, dry_run=True)
+
+        self.assertEqual(res["action"], "dry_run")
+        self.assertEqual(res["auto_ordered_count"], 1)
+        self.assertEqual(len(sent), 0)
+        self.assertEqual(len(sheet.worksheet("Orders").appended_rows), 0)
+        self.assertEqual(len(sheet.worksheet("Settings").appended_rows), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

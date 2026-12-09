@@ -29,6 +29,10 @@
     {
       "path": "/tasks/weekly-check",
       "schedule": "0 14 * * *"
+    },
+    {
+      "path": "/tasks/vip-auto-order",
+      "schedule": "0 2 * * *"
     }
   ]
 }

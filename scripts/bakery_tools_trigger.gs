@@ -11,12 +11,18 @@
  *      .addSeparator()
  *      .addItem('Check Payments Now (Venmo/Zelle)', 'checkPaymentsNow')
  *      .addItem('Preview Payments (Dry Run)', 'previewPaymentsDryRun')
+ *      .addSeparator()
+ *      .addItem('Preview VIP Auto-Orders (Dry Run)', 'previewVipAutoOrderDryRun')
+ *      .addItem('Run VIP Auto-Orders Now', 'runVipAutoOrderNow')
  * 4. (Optional) To fire automatically the moment Settings!B5 (Next Bake Date) changes:
  *    In Apps Script -> Triggers (clock icon) -> Add Trigger:
  *      - Function: onNextBakeDateEdit
  *      - Event source: From spreadsheet
  *      - Event type: On edit
- * 5. (Optional) If you set CRON_SECRET in Vercel, paste the same secret below.
+ * 5. (Optional, recommended for exact 9:00 PM ET year-round across EST/EDT):
+ *    Add an Hourly time-driven trigger for `checkVipAutoOrder`.
+ *    (It safely skips before 1 hour past deadline and runs at most once per bake.)
+ * 6. (Optional) If you set CRON_SECRET in Vercel, paste the same secret below.
  */
 
 const BAKERY_BASE_URL = 'https://aiarabakery.com';
@@ -95,4 +101,67 @@ function onNextBakeDateEdit(e) {
   if (settingName !== 'Next Bake Date') return;
 
   _callBakeryTask_('/tasks/weekly-check');
+}
+
+/**
+ * Optional Hourly time-driven trigger:
+ * Automatically places Last Loaf orders for Active VIPs at 1 hour past the ordering deadline
+ * (runs at most once per Next Bake Date; safely skips before deadline + 1 hour).
+ */
+function checkVipAutoOrder() {
+  _callBakeryTask_('/tasks/vip-auto-order');
+}
+
+/**
+ * Menu button: Preview which Active VIPs would be auto-ordered (does NOT write orders or send emails).
+ */
+function previewVipAutoOrderDryRun() {
+  const ui = SpreadsheetApp.getUi();
+  const res = _callBakeryTask_('/tasks/vip-auto-order?force=1&dry_run=1');
+  if (res.code === 200) {
+    const data = JSON.parse(res.body);
+    const lines = (data.auto_ordered || []).map(function(x) {
+      return '- ' + x.name + ': ' + x.loaf + ' -> ' + x.logistics + ' (' + x.logistics_details + ')';
+    });
+    const skipped = (data.skipped_no_history || []).map(function(x) {
+      return '- ' + x.name + ' (no Last Loaf on file)';
+    });
+    ui.alert(
+      'VIP Auto-Order Dry Run (' + data.next_bake_date + ')',
+      'Would auto-order (' + (data.auto_ordered_count || 0) + '):\n' +
+      (lines.length ? lines.join('\n') : 'None') +
+      '\n\nAlready ordered: ' + (data.already_ordered_count || 0) +
+      (skipped.length ? '\n\nSkipped (no history):\n' + skipped.join('\n') : ''),
+      ui.ButtonSet.OK
+    );
+  } else {
+    ui.alert('Error (' + res.code + ')', res.body, ui.ButtonSet.OK);
+  }
+}
+
+/**
+ * Menu button: Immediately execute VIP Auto-Orders for Active VIPs who have not ordered yet.
+ */
+function runVipAutoOrderNow() {
+  const ui = SpreadsheetApp.getUi();
+  const confirm = ui.alert(
+    'Run VIP Auto-Orders Now?',
+    'This will auto-order Last Loaf and send confirmation emails to any Active VIP who has not ordered yet for this bake.',
+    ui.ButtonSet.YES_NO
+  );
+  if (confirm !== ui.Button.YES) return;
+
+  const res = _callBakeryTask_('/tasks/vip-auto-order?force=1');
+  if (res.code === 200) {
+    const data = JSON.parse(res.body);
+    ui.alert(
+      'VIP Auto-Orders Complete!',
+      'Auto-ordered: ' + (data.auto_ordered_count || 0) +
+      '\nAlready ordered: ' + (data.already_ordered_count || 0) +
+      '\nSkipped (no Last Loaf): ' + (data.skipped_no_history ? data.skipped_no_history.length : 0),
+      ui.ButtonSet.OK
+    );
+  } else {
+    ui.alert('Error (' + res.code + ')', res.body, ui.ButtonSet.OK);
+  }
 }

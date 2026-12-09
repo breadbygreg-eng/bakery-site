@@ -12,6 +12,7 @@ from google.oauth2.service_account import Credentials
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import weekly_automation
+import vip_auto_order
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static')
 app = Flask(__name__, template_folder='../templates', static_folder=STATIC_DIR, static_url_path='/static')
@@ -286,12 +287,13 @@ def send_subscription_email(subject, recipient, name=None):
     """
     call_brevo_api(subject, recipient, html_content)
 
-def send_vip_email(subject, recipient, name=None, order_summary="", logistics="", logistics_details="", notes=""):
+def send_vip_email(subject, recipient, name=None, order_summary="", logistics="", logistics_details="", notes="", intro_html=None):
     safe_name = html.escape(name.strip()) if name else ""
     order_items = parse_order_items(order_summary)
     receipt_rows = build_receipt_rows_html(order_items)
     pickup_details_html = build_pickup_details_html(logistics, logistics_details, notes)
     has_premium = has_multigrain_upgrade(order_summary)
+    intro_paragraph = intro_html or "Your VIP loaf for this week is locked in. We've added it to the bake list!"
 
     if has_premium:
         upgrade_notice = """
@@ -311,7 +313,7 @@ def send_vip_email(subject, recipient, name=None, order_summary="", logistics=""
         <html><body style="font-family:sans-serif;line-height:1.6;color:#333;">
         <div style="max-width:600px;margin:0 auto;padding:20px;border:1px solid #eee;border-radius:8px;">
             <h2 style="color:#d4a373;">Hello{"" if not safe_name else " " + safe_name}! 🍞</h2>
-            <p>Your VIP loaf for this week is locked in. We've added it to the bake list!</p>
+            <p>{intro_paragraph}</p>
             <div style="background:#fdfaf5;padding:18px 20px;border:1px solid #e6d5c3;border-radius:6px;margin:20px 0;">
                 <h3 style="margin:0 0 12px 0;color:#5d4037;font-size:1.05em;">VIP Order Summary</h3>
                 <table role="presentation" style="width:100%;border-collapse:collapse;font-size:0.95em;">
@@ -522,6 +524,10 @@ def vip_submit():
         logistics_details = request.form.get(field_key, 'N/A') if field_key else 'N/A'
         notes = (request.form.get('notes') or '').strip()
         sheet.worksheet("Orders").append_row([timestamp.strftime("%m/%d/%Y %H:%M:%S"), name, contact, order_summary, logistics_choice, logistics_details, "Yes (VIP)", notes, "VIP Prepaid", payment_status], value_input_option='USER_ENTERED')
+        try:
+            vip_auto_order.record_vip_last_order(sheet, contact, base_summary, logistics_choice)
+        except Exception as loe:
+            print(f"Last Loaf Tracker Error: {loe}")
         send_vip_email(
             "🍞 VIP Order Confirmed!",
             contact,
@@ -600,6 +606,24 @@ def sync_lists():
         return jsonify({"error": "Unauthorized"}), 401
     try:
         result = weekly_automation.run_weekly_pipeline(get_sheet(), sync_only=True)
+        return jsonify(result), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/tasks/vip-auto-order', methods=['GET', 'POST'])
+def vip_auto_order_task():
+    """Auto-order Last Loaf for Active VIPs 1 hour past the ordering deadline if they have not ordered yet."""
+    if not _is_authorized_task():
+        return jsonify({"error": "Unauthorized"}), 401
+    try:
+        force = request.args.get('force', '').lower() in ('1', 'true', 'yes')
+        dry_run = request.args.get('dry_run', '').lower() in ('1', 'true', 'yes')
+        result = vip_auto_order.run_vip_auto_order(
+            get_sheet(),
+            send_vip_email,
+            force=force,
+            dry_run=dry_run,
+        )
         return jsonify(result), 200
     except Exception as e:
         return jsonify({"error": str(e)}), 500
