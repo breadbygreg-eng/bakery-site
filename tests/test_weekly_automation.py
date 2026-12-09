@@ -380,6 +380,27 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
             self.assertTrue(len(resp.data) > 10000)
             resp.close()
 
+    def test_ensure_bread_subscription_row_appends_only_new_emails(self):
+        class VipWorksheet(FakeWorksheet):
+            def __init__(self, col2):
+                super().__init__()
+                self.col2 = col2
+            def col_values(self, col_idx):
+                return list(self.col2) if col_idx == 2 else []
+            def append_row(self, values, value_input_option="USER_ENTERED", table_range=None):
+                self.appended_rows.append((values, table_range))
+
+        ws = VipWorksheet(["Email", "dsample@washingtonwaldorf.org"])
+        sheet = FakeSheet({"Bread Subscriptions": ws})
+
+        # Existing email (case-insensitive) -> skipped
+        self.assertFalse(self.app_mod.ensure_bread_subscription_row(sheet, "Drew", "DSAMPLE@washingtonwaldorf.org"))
+        self.assertEqual(ws.appended_rows, [])
+
+        # New email -> appended cleanly to A1:D1 as Paused
+        self.assertTrue(self.app_mod.ensure_bread_subscription_row(sheet, "New VIP", "newvip@example.com"))
+        self.assertEqual(ws.appended_rows, [(["New VIP", "newvip@example.com", "Paused", ""], "A1:D1")])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -377,6 +377,23 @@ def home():
         return render_template('index.html', items=visible_items, details=settings)
     except Exception as e: return f"Connection Error: {e}"
 
+def ensure_bread_subscription_row(sheet, name, email, default_status="Paused"):
+    """Append a new VIP subscriber to the bottom of Bread Subscriptions without shifting existing rows."""
+    clean_email = (email or "").strip().lower()
+    clean_name = (name or "").strip()
+    if not clean_email:
+        return False
+    vip_sheet = sheet.worksheet("Bread Subscriptions")
+    existing_emails = {str(v).strip().lower() for v in vip_sheet.col_values(2) if v}
+    if clean_email in existing_emails:
+        return False
+    vip_sheet.append_row(
+        [clean_name or clean_email, clean_email, default_status, ""],
+        value_input_option="USER_ENTERED",
+        table_range="A1:D1",
+    )
+    return True
+
 @app.route('/submit', methods=['POST'])
 def submit():
     try:
@@ -401,12 +418,28 @@ def submit():
         
         if request.form.get('join_list') or is_subscribing == "Yes":
             sub_sheet = sheet.worksheet("Subscribers")
-            if contact not in sub_sheet.col_values(2):
-                sub_sheet.append_row([timestamp.strftime("%m/%d/%Y %H:%M:%S"), contact, 'Active'], value_input_option='USER_ENTERED')
+            existing_subs = {str(v).strip().lower() for v in sub_sheet.col_values(2) if v}
+            if contact not in existing_subs:
+                sub_sheet.append_row(
+                    [timestamp.strftime("%m/%d/%Y %H:%M:%S"), contact, 'Active'],
+                    value_input_option='USER_ENTERED',
+                    table_range='A1:C1',
+                )
             try:
-                weekly_automation.upsert_brevo_subscriber(contact, list_ids=[weekly_automation.LIST_REGULAR], name=name)
+                target_lists = (
+                    [weekly_automation.LIST_REGULAR, weekly_automation.LIST_VIP_ALL]
+                    if is_subscribing == "Yes"
+                    else [weekly_automation.LIST_REGULAR]
+                )
+                weekly_automation.upsert_brevo_subscriber(contact, list_ids=target_lists, name=name)
             except Exception as be:
                 print(f"Brevo Sync Error: {be}")
+
+        if is_subscribing == "Yes":
+            try:
+                ensure_bread_subscription_row(sheet, name, contact, default_status="Paused")
+            except Exception as ve:
+                print(f"Bread Subscriptions Append Error: {ve}")
 
         send_bakery_email(
             contact,
@@ -439,8 +472,13 @@ def subscribe():
         email = request.form.get('email').strip().lower()
         sheet = get_sheet()
         sub_sheet = sheet.worksheet("Subscribers")
-        if email not in sub_sheet.col_values(2):
-            sub_sheet.append_row([datetime.now(ZoneInfo('America/New_York')).strftime("%m/%d/%Y %H:%M:%S"), email, 'Active'], value_input_option='USER_ENTERED')
+        existing_subs = {str(v).strip().lower() for v in sub_sheet.col_values(2) if v}
+        if email not in existing_subs:
+            sub_sheet.append_row(
+                [datetime.now(ZoneInfo('America/New_York')).strftime("%m/%d/%Y %H:%M:%S"), email, 'Active'],
+                value_input_option='USER_ENTERED',
+                table_range='A1:C1',
+            )
         try:
             weekly_automation.upsert_brevo_subscriber(email, list_ids=[weekly_automation.LIST_REGULAR])
         except Exception as be:
