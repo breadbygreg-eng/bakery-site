@@ -417,11 +417,12 @@ function matchPaymentToRecords(payment, orderRecords, vipRecords, aliasMap) {
     }
   }
 
-  const matchingVips = [];
+  const matchingActiveVips = [];
   for (let v = 0; v < vipRecords.length; v++) {
     const vip = vipRecords[v];
+    if (!/^active$/i.test(vip.status)) continue;
     if (_isCustomerMatch_(payment.payerName, aliasEmail, vip.name, vip.email)) {
-      matchingVips.push(vip);
+      matchingActiveVips.push(vip);
       if (vip.email) matchedCustomerEmails[vip.email.toLowerCase()] = true;
     }
   }
@@ -430,9 +431,9 @@ function matchPaymentToRecords(payment, orderRecords, vipRecords, aliasMap) {
   const distinctEmails = Object.keys(matchedCustomerEmails);
   if (distinctEmails.length > 1 && !aliasEmail) {
     // Allow if the same person uses two emails (e.g. Joshua Bryant using aryadne.bryant@ + joshuambryant@)
-    // only when matching against a single exact order or single VIP row; otherwise flag for review.
+    // only when matching against a single exact order or single Active VIP row; otherwise flag for review.
     const sameOrderAmount = customerPendingOrders.filter(function (o) { return _centsEq_(o.totalAmount, amt); });
-    if (sameOrderAmount.length !== 1 && matchingVips.length !== 1) {
+    if (sameOrderAmount.length !== 1 && matchingActiveVips.length !== 1) {
       return {
         status: 'Needs Review',
         matchType: 'Ambiguous Customer',
@@ -462,11 +463,11 @@ function matchPaymentToRecords(payment, orderRecords, vipRecords, aliasMap) {
     };
   }
 
-  // 2. VIP Monthly Dues ($30.00) or VIP Dues + Multi-grain Upgrade ($34.00)
+  // 2. VIP Monthly Dues ($30.00) or VIP Dues + Multi-grain Upgrade ($34.00) — ACTIVE VIPs ONLY
   const isVipDuesAmt = _centsEq_(amt, VIP_MONTHLY_DUES_AMOUNT);
   const isVipPlusUpgradeAmt = _centsEq_(amt, VIP_MONTHLY_DUES_AMOUNT + VIP_UPGRADE_AMOUNT);
-  if ((isVipDuesAmt || isVipPlusUpgradeAmt) && matchingVips.length === 1) {
-    const vip = matchingVips[0];
+  if ((isVipDuesAmt || isVipPlusUpgradeAmt) && matchingActiveVips.length === 1) {
+    const vip = matchingActiveVips[0];
     const upgradeRows = [];
     if (isVipPlusUpgradeAmt && customerUpgradeOrders.length >= 1) {
       upgradeRows.push(customerUpgradeOrders[customerUpgradeOrders.length - 1].rowNumber);
@@ -525,12 +526,13 @@ function matchPaymentToRecords(payment, orderRecords, vipRecords, aliasMap) {
   }
 
   // 5. Fallback: Flag-First (NEVER guess!)
-  let reason = 'No pending order or VIP roster match for "' + payment.payerName + '" ($' + amt.toFixed(2) + ')';
+  // Paused and Pending Bread Subscriptions rows are treated identically to standard a la carte customers.
+  let reason = 'No open/unpaid order matching "' + payment.payerName + '" ($' + amt.toFixed(2) + ')';
   if (customerPendingOrders.length > 0) {
     const openAmounts = customerPendingOrders.map(function (o) { return '$' + (o.totalAmount || 0).toFixed(2); }).join(', ');
-    reason = 'Found customer "' + payment.payerName + '" with pending order(s) [' + openAmounts + '], but payment was $' + amt.toFixed(2);
-  } else if (matchingVips.length > 0) {
-    reason = 'Found VIP "' + matchingVips[0].name + '", but $' + amt.toFixed(2) + ' did not match an open order or $30 VIP dues';
+    reason = 'Found customer "' + payment.payerName + '" with open order(s) [' + openAmounts + '], but payment was $' + amt.toFixed(2);
+  } else if (matchingActiveVips.length > 0) {
+    reason = 'Found Active VIP "' + matchingActiveVips[0].name + '", but $' + amt.toFixed(2) + ' did not match an open order or $30 VIP dues';
   }
 
   return {

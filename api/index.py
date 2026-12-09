@@ -377,8 +377,8 @@ def home():
         return render_template('index.html', items=visible_items, details=settings)
     except Exception as e: return f"Connection Error: {e}"
 
-def ensure_bread_subscription_row(sheet, name, email, default_status="Paused"):
-    """Append a new VIP subscriber to the bottom of Bread Subscriptions without shifting existing rows."""
+def ensure_bread_subscription_row(sheet, name, email, default_status="Pending"):
+    """Append a new mid-month VIP subscriber to the bottom of Bread Subscriptions as Pending without shifting existing rows."""
     clean_email = (email or "").strip().lower()
     clean_name = (name or "").strip()
     if not clean_email:
@@ -426,18 +426,14 @@ def submit():
                     table_range='A1:C1',
                 )
             try:
-                target_lists = (
-                    [weekly_automation.LIST_REGULAR, weekly_automation.LIST_VIP_ALL]
-                    if is_subscribing == "Yes"
-                    else [weekly_automation.LIST_REGULAR]
-                )
-                weekly_automation.upsert_brevo_subscriber(contact, list_ids=target_lists, name=name)
+                # Keep mid-month Pending signups on LIST_REGULAR only until activated on the 1st
+                weekly_automation.upsert_brevo_subscriber(contact, list_ids=[weekly_automation.LIST_REGULAR], name=name)
             except Exception as be:
                 print(f"Brevo Sync Error: {be}")
 
         if is_subscribing == "Yes":
             try:
-                ensure_bread_subscription_row(sheet, name, contact, default_status="Paused")
+                ensure_bread_subscription_row(sheet, name, contact, default_status="Pending")
             except Exception as ve:
                 print(f"Bread Subscriptions Append Error: {ve}")
 

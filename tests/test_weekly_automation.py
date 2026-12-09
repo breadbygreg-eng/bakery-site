@@ -397,9 +397,31 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
         self.assertFalse(self.app_mod.ensure_bread_subscription_row(sheet, "Drew", "DSAMPLE@washingtonwaldorf.org"))
         self.assertEqual(ws.appended_rows, [])
 
-        # New email -> appended cleanly to A1:D1 as Paused
+        # New email -> appended cleanly to A1:D1 as Pending (mid-month signup)
         self.assertTrue(self.app_mod.ensure_bread_subscription_row(sheet, "New VIP", "newvip@example.com"))
-        self.assertEqual(ws.appended_rows, [(["New VIP", "newvip@example.com", "Paused", ""], "A1:D1")])
+        self.assertEqual(ws.appended_rows, [(["New VIP", "newvip@example.com", "Pending", ""], "A1:D1")])
+
+    def test_pending_vips_excluded_from_brevo_vip_lists_and_monthly_billing(self):
+        sheet_vips = [
+            {"Name": "Drew Sample", "Email": "dsample@washingtonwaldorf.org", "Status": "Active", "Last Date Paid": ""},
+            {"Name": "Tarina Szemzo", "Email": "tarinaszem@gmail.com", "Status": "Pending", "Last Date Paid": ""},
+            {"Name": "Torie Gorges", "Email": "torie.gorges@gmail.com", "Status": "Paused", "Last Date Paid": ""},
+        ]
+        plan = wa.compute_sync_plan([], sheet_vips, [])
+        by_em = {c["email"]: c["listIds"] for c in plan["new_contacts"]}
+        self.assertEqual(by_em["dsample@washingtonwaldorf.org"], [2, 3, 4])
+        self.assertEqual(by_em["torie.gorges@gmail.com"], [2, 4])
+        # Pending mid-month signup ONLY gets Regular List 2 (excluded from List 3 & List 4 monthly dues)
+        self.assertEqual(by_em["tarinaszem@gmail.com"], [2])
+
+        # Verify monthly-billing-blast also excludes Pending rows
+        fake_sheet = FakeSheet({"Bread Subscriptions": FakeWorksheet(sheet_vips)})
+        with patch.object(self.app_mod, "get_sheet", return_value=fake_sheet):
+            resp = self.client.post("/tasks/monthly-billing-blast?dry_run=1")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertNotIn("tarinaszem@gmail.com", data["reminded"])
+        self.assertIn("dsample@washingtonwaldorf.org", data["reminded"])
 
 
 if __name__ == "__main__":

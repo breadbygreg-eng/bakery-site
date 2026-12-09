@@ -232,7 +232,7 @@ test('end-to-end watcher updates Orders, VIP dues + $4 upgrades, aliases, review
 
   const vipSheet = new FakeSheet('Bread Subscriptions', [
     ['Name', 'Email', 'Status', 'Last Date Paid'],
-    ['Drew Sample', 'dsample@washingtonwaldorf.org', 'Paused', ''],
+    ['Drew Sample', 'dsample@washingtonwaldorf.org', 'Active', ''],
     ['Enrique Gallego', 'enriquegallegoros@gmail.com', 'Active', ''],
   ]);
 
@@ -258,7 +258,7 @@ test('end-to-end watcher updates Orders, VIP dues + $4 upgrades, aliases, review
       date: new Date('2026-12-08T14:10:00Z'),
       body: 'From: Venmo <venmo@venmo.com>\nJenni Chaves paid You\nMulti-grain\nTransfer Date and Amount: + $15.00',
     },
-    // 3. VIP monthly dues ($30) via Zelle -> Drew Sample becomes Active + Last Date Paid set
+    // 3. VIP monthly dues ($30) via Zelle -> Active VIP Drew Sample gets Last Date Paid set
     {
       id: 'm3',
       from: 'Chase <no.reply.alerts@chase.com>',
@@ -266,7 +266,7 @@ test('end-to-end watcher updates Orders, VIP dues + $4 upgrades, aliases, review
       date: new Date('2026-12-08T14:20:00Z'),
       body: 'Drew Sample sent you $30.00 with Zelle. Memo: Dec VIP',
     },
-    // 4. VIP dues + $4 Multi-grain upgrade ($34) -> Enrique Gallego updates BOTH VIP sheet AND clears $4 order row!
+    // 4. VIP dues + $4 Multi-grain upgrade ($34) -> Active VIP Enrique Gallego updates BOTH VIP sheet AND clears $4 order row!
     {
       id: 'm4',
       from: 'Venmo <venmo@venmo.com>',
@@ -301,7 +301,7 @@ test('end-to-end watcher updates Orders, VIP dues + $4 upgrades, aliases, review
   assert.equal(dryRes.matched.length, 5);
   assert.equal(dryRes.needsReview.length, 1);
   assert.equal(ordersSheet.rows[2][9], 'Pending'); // Marc still Pending
-  assert.equal(vipSheet.rows[1][2], 'Paused');     // Drew still Paused
+  assert.equal(vipSheet.rows[1][3], '');           // Drew Last Date Paid still blank
   assert.equal(env.sentEmails.length, 0);
   assert.equal(env.fetchCalls.length, 0);
 
@@ -343,4 +343,79 @@ test('end-to-end watcher updates Orders, VIP dues + $4 upgrades, aliases, review
   assert.equal(res2.needsReview.length, 0);
   assert.equal(env.sentEmails.length, 1);
   assert.equal(env.fetchCalls.length, 1);
+});
+
+test('Paused and Pending Bread Subscriptions rows skip $30 VIP dues and behave as standard a la carte orders', () => {
+  const ordersSheet = new FakeSheet('Orders', [
+    ['Time Stamp', 'Name', 'Contact', 'Order Summary', 'Logistics Choice', 'Details', 'Subscription', 'Notes', 'Order Total', 'Payment Status'],
+    ['12/4/2026 18:50:22', 'Torie Gorges', 'torie.gorges@gmail.com', '1x Country Bread - Large', 'WWS (Pickup)', 'Friday 12/11', 'Yes', '', '$11.00', 'Paid'],
+    ['12/7/2026 12:25:12', 'Tarina Szemzo', 'tarinaszem@gmail.com', '1x Country Bread - Large', 'WWS (Pickup)', 'Friday 12/11', 'Yes', '', '$11.00', 'Paid'],
+    ['12/8/2026 11:00:00', 'Pending Buyer', 'pendingbuyer@example.com', '1x Farmers Bread', 'WWS (Pickup)', 'Friday 12/11', 'Yes', '', '$12.00', 'Pending'],
+  ]);
+
+  const vipSheet = new FakeSheet('Bread Subscriptions', [
+    ['Name', 'Email', 'Status', 'Last Date Paid'],
+    ['Torie Gorges', 'torie.gorges@gmail.com', 'Paused', ''],
+    ['Tarina Szemzo', 'tarinaszem@gmail.com', 'Pending', ''],
+    ['Pending Buyer', 'pendingbuyer@example.com', 'Pending', ''],
+    ['Paused Thirty', 'paused30@example.com', 'Paused', ''],
+  ]);
+
+  const messages = [
+    // Paused customer with already-paid $11 order -> Needs Review WITHOUT mentioning $30 VIP dues
+    {
+      id: 'pp1',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Torie Gorges paid you $11.00',
+      date: new Date('2026-12-08T14:00:00Z'),
+      body: 'Torie Gorges paid You\nBread\nTransfer Date and Amount: + $11.00',
+    },
+    // Pending mid-month signup with already-paid $11 order -> Needs Review WITHOUT mentioning $30 VIP dues
+    {
+      id: 'pp2',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Tarina Szemzo paid you $11.00',
+      date: new Date('2026-12-08T14:05:00Z'),
+      body: 'Tarina Szemzo paid You\nLoaf\nTransfer Date and Amount: + $11.00',
+    },
+    // Pending mid-month signup with open $12 order -> matches Orders normally as a la carte
+    {
+      id: 'pp3',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Pending Buyer paid you $12.00',
+      date: new Date('2026-12-08T14:10:00Z'),
+      body: 'Pending Buyer paid You\nFarmers bread\nTransfer Date and Amount: + $12.00',
+    },
+    // Paused customer paying $30 -> must NOT match VIP dues or activate them
+    {
+      id: 'pp4',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Paused Thirty paid you $30.00',
+      date: new Date('2026-12-08T14:15:00Z'),
+      body: 'Paused Thirty paid You\nBread\nTransfer Date and Amount: + $30.00',
+    },
+  ];
+
+  const ss = new FakeSpreadsheet([ordersSheet, vipSheet]);
+  const env = loadWatcherSandbox({ messages, spreadsheet: ss });
+  const res = env.api.watchPaymentEmails();
+
+  assert.equal(res.matched.length, 1);
+  assert.equal(res.matched[0].payment.payerName, 'Pending Buyer');
+  assert.equal(ordersSheet.rows[3][9], 'Paid');
+
+  // Ensure NONE of the Paused/Pending rows were activated or had Last Date Paid touched
+  assert.equal(vipSheet.rows[1][2], 'Paused');
+  assert.equal(vipSheet.rows[2][2], 'Pending');
+  assert.equal(vipSheet.rows[3][2], 'Pending');
+  assert.equal(vipSheet.rows[4][2], 'Paused');
+  assert.equal(vipSheet.rows[4][3], '');
+  assert.equal(env.fetchCalls.length, 0);
+
+  // Ensure NONE of the Needs Review notes mention "$30 VIP dues" or "VIP"
+  assert.equal(res.needsReview.length, 3);
+  for (const item of res.needsReview) {
+    assert.doesNotMatch(item.match.note, /VIP|dues/i);
+    assert.match(item.match.note, /No open\/unpaid order matching/i);
+  }
 });

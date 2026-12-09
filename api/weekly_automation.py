@@ -253,6 +253,9 @@ def compute_sync_plan(sheet_subscribers, sheet_vips, brevo_contacts):
             ensure_membership(email, [LIST_REGULAR])
 
     # 2. VIP subscribers (`Bread Subscriptions`: Name, Email, Status, Last Date Paid)
+    #    - Active  -> List 2 (Regular), List 3 (Active VIP), List 4 (VIP ALL / monthly dues)
+    #    - Paused  -> List 2 (Regular), List 4 (VIP ALL / monthly dues); removed from List 3
+    #    - Pending -> List 2 (Regular) ONLY (excluded from VIP lists & monthly dues until Active on the 1st)
     active_vip_emails = set()
     all_vip_emails = set()
     for row in sheet_vips:
@@ -268,6 +271,8 @@ def compute_sync_plan(sheet_subscribers, sheet_vips, brevo_contacts):
         elif status == "paused":
             all_vip_emails.add(email)
             ensure_membership(email, [LIST_REGULAR, LIST_VIP_ALL], name=name)
+        elif status == "pending":
+            ensure_membership(email, [LIST_REGULAR], name=name)
 
     # Remove from List 3 (Active VIP) anyone currently in List 3 who is NOT Active in sheet
     for email, contact in by_email.items():
