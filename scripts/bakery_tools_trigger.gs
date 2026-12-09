@@ -8,6 +8,9 @@
  *      .addSeparator()
  *      .addItem('Draft Weekly Emails & Audit Lists', 'draftWeeklyEmailsNow')
  *      .addItem('Sync Subscribers & VIPs to Brevo', 'syncListsToBrevoNow')
+ *      .addSeparator()
+ *      .addItem('Check Payments Now (Venmo/Zelle)', 'checkPaymentsNow')
+ *      .addItem('Preview Payments (Dry Run)', 'previewPaymentsDryRun')
  * 4. (Optional) To fire automatically the moment Settings!B5 (Next Bake Date) changes:
  *    In Apps Script -> Triggers (clock icon) -> Add Trigger:
  *      - Function: onNextBakeDateEdit
