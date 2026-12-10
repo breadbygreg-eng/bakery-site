@@ -10,7 +10,14 @@ VIP Bread Subscriber "Last Loaf" Tracker & 1-Hour Post-Deadline Auto-Order Engin
     using their `Last Delivery` destination + THIS week's live pickup/delivery window,
     appends the row to `Orders`, sends them a confirmation email (BCC Greg),
     and sends Greg a concise summary email.
-- Strictly deduplicated via `Last Auto-Order Bake Date` in `Settings` so it runs at most once per bake.
+- Reads `Orders` by positional columns (0=Time Stamp, 1=Name, 2=Contact/Email, 3=Order Summary,
+  4=Logistics, 5=Logistics Details) so header naming differences like "Time Stamp" vs "Timestamp"
+  can NEVER break order detection.
+- Strict fail-safes:
+  * Only fires inside a tight 3-hour window on deadline night (deadline + 1h .. deadline + 4h)
+    unless explicitly forced by Greg.
+  * Aborts and alerts Greg if `Orders` has rows but zero timestamps can be parsed.
+  * Deduplicated via `Last Auto-Order Bake Date` in `Settings` so it runs at most once per bake.
 """
 
 from datetime import datetime, timedelta
@@ -33,6 +40,14 @@ LOGISTICS_SETTING_KEYS = {
 COL_LAST_LOAF = "Last Loaf"
 COL_LAST_DELIVERY = "Last Delivery"
 
+# Positional column layout written by api/index.py -> sheet.worksheet("Orders").append_row([...])
+ORD_COL_TIMESTAMP = 0
+ORD_COL_NAME = 1
+ORD_COL_EMAIL = 2
+ORD_COL_SUMMARY = 3
+ORD_COL_LOGISTICS = 4
+ORD_COL_LOGISTICS_DETAILS = 5
+
 
 def clean_loaf_summary(raw_summary):
     """Strip trailing '([SIZE UNKNOWN])' or empty parenthetical size artifacts from stored order summaries."""
@@ -44,17 +59,25 @@ def clean_loaf_summary(raw_summary):
 
 
 def parse_order_timestamp(ts_str):
-    """Parse timestamps written to the Orders sheet into America/New_York datetimes."""
+    """Parse timestamps written to the Orders sheet (24h, 12h AM/PM, or ISO) into America/New_York datetimes."""
     raw = str(ts_str or "").strip()
     if not raw:
         return None
+    # Collapse repeated spaces (e.g. "12/8/2026  9:38:19 PM")
+    raw = re.sub(r"\s+", " ", raw)
     formats = (
         "%m/%d/%Y %H:%M:%S",
         "%m/%d/%Y %H:%M",
+        "%m/%d/%Y %I:%M:%S %p",
+        "%m/%d/%Y %I:%M %p",
         "%m/%d/%y %H:%M:%S",
+        "%m/%d/%y %H:%M",
+        "%m/%d/%y %I:%M:%S %p",
+        "%m/%d/%y %I:%M %p",
         "%m/%d/%Y",
         "%m/%d/%y",
         "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
         "%Y-%m-%d",
     )
     for fmt in formats:
@@ -62,49 +85,99 @@ def parse_order_timestamp(ts_str):
             return datetime.strptime(raw, fmt).replace(tzinfo=NY_TZ)
         except ValueError:
             continue
-    return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return dt.astimezone(NY_TZ) if dt.tzinfo else dt.replace(tzinfo=NY_TZ)
+    except ValueError:
+        return None
+
+
+def _norm_key(k):
+    """Normalize a column header name for resilient matching (e.g. 'Time Stamp' -> 'timestamp')."""
+    return re.sub(r"[^a-z0-9]", "", str(k or "").strip().lower())
+
+
+def _first_by_norm_keys(row, normalized_candidates):
+    for k, v in row.items():
+        if _norm_key(k) in normalized_candidates:
+            val = str(v or "").strip()
+            if val:
+                return val
+    return ""
 
 
 def _get_row_email(row):
-    for key in ("Email", "Contact", "email", "contact"):
-        val = str(row.get(key) or "").strip().lower()
-        if val and "@" in val:
-            return val
-    return ""
+    val = _first_by_norm_keys(row, {"email", "contact", "emailaddress", "customeremail"}).lower()
+    return val if "@" in val else ""
 
 
 def _get_row_summary(row):
-    for key in ("Order Summary", "Order", "Items", "Loaf", "Summary"):
-        val = str(row.get(key) or "").strip()
-        if val:
-            return clean_loaf_summary(val)
-    return ""
+    val = _first_by_norm_keys(row, {"ordersummary", "order", "items", "loaf", "summary"})
+    return clean_loaf_summary(val) if val else ""
 
 
 def _get_row_logistics(row):
-    for key in ("Logistics", "Pickup Location", "Delivery", "Destination", "Location"):
-        val = str(row.get(key) or "").strip()
-        if val:
-            return val
-    return ""
+    return _first_by_norm_keys(
+        row,
+        {"logistics", "pickuplocation", "pickupoption", "delivery", "deliveryoption", "destination", "location", "pickupdelivery"},
+    )
 
 
 def _get_row_logistics_details(row):
-    for key in ("Logistics Details", "Window", "Pickup Window", "Details"):
-        val = str(row.get(key) or "").strip()
-        if val and val.upper() != "N/A":
-            return val
-    return ""
+    val = _first_by_norm_keys(row, {"logisticsdetails", "window", "pickupwindow", "deliverywindow", "details", "timewindow"})
+    return "" if val.upper() == "N/A" else val
 
 
 def _get_row_timestamp(row):
-    for key in ("Timestamp", "Date", "Order Date", "Submitted"):
-        val = row.get(key)
-        if val:
-            dt = parse_order_timestamp(val)
-            if dt:
-                return dt
-    return None
+    val = _first_by_norm_keys(row, {"timestamp", "date", "datetime", "orderdate", "ordertime", "submitted", "created"})
+    return parse_order_timestamp(val) if val else None
+
+
+def load_normalized_orders(orders_ws):
+    """
+    Load Orders rows into normalized dicts:
+      {"timestamp": datetime|None, "email": str, "loaf": str, "logistics": str, "logistics_details": str}
+
+    Prefers positional `get_all_values()` matching api/index.py's exact 10-column append_row layout
+    (0=Time Stamp, 1=Name, 2=Contact, 3=Order Summary, 4=Logistics, 5=Logistics Details),
+    with a graceful fallback to `get_all_records()` if the worksheet mock/object doesn't implement get_all_values().
+    """
+    normalized = []
+    if hasattr(orders_ws, "get_all_values"):
+        values = orders_ws.get_all_values()
+        if values and len(values) > 1:
+            for row in values[1:]:
+                def cell(i):
+                    return str(row[i]).strip() if i < len(row) else ""
+
+                email = cell(ORD_COL_EMAIL).lower()
+                loaf = clean_loaf_summary(cell(ORD_COL_SUMMARY))
+                if not email and not loaf:
+                    continue
+                details = cell(ORD_COL_LOGISTICS_DETAILS)
+                normalized.append({
+                    "timestamp": parse_order_timestamp(cell(ORD_COL_TIMESTAMP)),
+                    "email": email if "@" in email else "",
+                    "loaf": loaf,
+                    "logistics": cell(ORD_COL_LOGISTICS),
+                    "logistics_details": "" if details.upper() == "N/A" else details,
+                })
+            return normalized
+
+    # Fallback to header-normalized dict records
+    for row in orders_ws.get_all_records():
+        email = _get_row_email(row)
+        loaf = _get_row_summary(row)
+        if not email and not loaf:
+            continue
+        normalized.append({
+            "timestamp": _get_row_timestamp(row),
+            "email": email,
+            "loaf": loaf,
+            "logistics": _get_row_logistics(row),
+            "logistics_details": _get_row_logistics_details(row),
+        })
+    return normalized
 
 
 def ensure_columns(ws, column_names):
@@ -151,9 +224,9 @@ def record_vip_last_order(sheet, email, loaf_summary, logistics_choice):
     return False
 
 
-def find_latest_order_for_email(order_rows, email):
+def find_latest_order_for_email(normalized_orders, email):
     """
-    Scan `Orders` records newest-to-oldest for `email` and return
+    Scan normalized `Orders` rows newest-to-oldest for `email` and return
     {"loaf": ..., "logistics": ..., "logistics_details": ..., "timestamp": ...} or None.
     """
     target = (email or "").strip().lower()
@@ -161,17 +234,17 @@ def find_latest_order_for_email(order_rows, email):
         return None
 
     matches = []
-    for idx, row in enumerate(order_rows):
-        if _get_row_email(row) != target:
+    for idx, row in enumerate(normalized_orders):
+        if row.get("email") != target:
             continue
-        loaf = _get_row_summary(row)
+        loaf = row.get("loaf") or ""
         if not loaf:
             continue
-        ts = _get_row_timestamp(row)
+        ts = row.get("timestamp")
         matches.append((ts or datetime.min.replace(tzinfo=NY_TZ), idx, {
             "loaf": loaf,
-            "logistics": _get_row_logistics(row),
-            "logistics_details": _get_row_logistics_details(row),
+            "logistics": row.get("logistics") or "",
+            "logistics_details": row.get("logistics_details") or "",
             "timestamp": ts,
         }))
 
@@ -181,15 +254,15 @@ def find_latest_order_for_email(order_rows, email):
     return matches[-1][2]
 
 
-def has_ordered_since(order_rows, email, cycle_start_dt):
+def has_ordered_since(normalized_orders, email, cycle_start_dt):
     """Return True if `email` has an order row in `Orders` at or after `cycle_start_dt`."""
     target = (email or "").strip().lower()
     if not target:
         return False
-    for row in order_rows:
-        if _get_row_email(row) != target:
+    for row in normalized_orders:
+        if row.get("email") != target:
             continue
-        ts = _get_row_timestamp(row)
+        ts = row.get("timestamp")
         if ts and ts >= cycle_start_dt:
             return True
     return False
@@ -202,7 +275,6 @@ def resolve_current_delivery_window(logistics_choice, settings, fallback_window=
     if setting_key:
         raw = str(settings.get(setting_key) or "").strip()
         if raw:
-            # If multiple comma-separated windows exist, pick the first option cleanly
             windows = [w.strip() for w in raw.split(",") if w.strip()]
             if windows:
                 return windows[0]
@@ -316,7 +388,8 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
 
     deadline_dt = (bake_dt - timedelta(days=2)).replace(hour=20, minute=0, second=0, microsecond=0)
     auto_order_at = deadline_dt + timedelta(hours=1)
-    bake_end_dt = (bake_dt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    # Tight 3-hour window on deadline night ONLY (e.g. 9:00 PM - 12:00 AM ET) so it can never fire a day late
+    auto_order_window_end = auto_order_at + timedelta(hours=3)
 
     if not force:
         if store_status.lower() == "closed":
@@ -329,10 +402,10 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
                 "reason": f"Waiting until 1 hour past deadline ({auto_order_at.strftime('%m/%d/%Y %I:%M %p %Z')})",
                 "auto_order_at": auto_order_at.isoformat(),
             }
-        if now >= bake_end_dt:
+        if now > auto_order_window_end:
             return {
                 "action": "skipped",
-                "reason": f"Bake date {next_bake_raw} has already passed; waiting for Next Bake Date update",
+                "reason": f"Auto-order window for {next_bake_raw} already closed at {auto_order_window_end.strftime('%m/%d/%Y %I:%M %p %Z')}",
             }
 
     # Determine start of the current ordering cycle
@@ -345,7 +418,18 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
     subs_ws = sheet.worksheet("Bread Subscriptions")
     orders_ws = sheet.worksheet("Orders")
     subs_records = subs_ws.get_all_records()
-    order_records = orders_ws.get_all_records()
+    normalized_orders = load_normalized_orders(orders_ws)
+
+    # FAIL-SAFE: If Orders has rows but ZERO timestamps parsed, abort rather than risking duplicate auto-orders!
+    if normalized_orders and not any(o["timestamp"] is not None for o in normalized_orders):
+        reason = "Safety abort: Orders sheet has rows but no timestamps could be parsed; skipped auto-ordering to prevent duplicates."
+        if not dry_run:
+            wa.send_transactional_email(
+                f"Aiara Bakery VIP Auto-Order Safety Alert ({next_bake_raw})",
+                f"<p>{escape(reason)}</p>",
+                api_key=api_key,
+            )
+        return {"action": "aborted", "reason": reason}
 
     active_menu_names = []
     try:
@@ -376,13 +460,13 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
         if status != "active" or not email:
             continue
 
-        # Backfill Last Loaf & Last Delivery from Orders if missing
+        # Backfill/refresh Last Loaf & Last Delivery from Orders if missing
         last_loaf = clean_loaf_summary(sub.get(COL_LAST_LOAF, ""))
         last_delivery = str(sub.get(COL_LAST_DELIVERY, "")).strip()
         latest_order = None
 
         if not last_loaf or not last_delivery:
-            latest_order = find_latest_order_for_email(order_records, email)
+            latest_order = find_latest_order_for_email(normalized_orders, email)
             if latest_order:
                 if not last_loaf and latest_order["loaf"]:
                     last_loaf = latest_order["loaf"]
@@ -393,7 +477,7 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
                     if not dry_run and COL_LAST_DELIVERY in header_map:
                         subs_ws.update_cell(row_idx, header_map[COL_LAST_DELIVERY], last_delivery)
 
-        if has_ordered_since(order_records, email, cycle_start_dt):
+        if has_ordered_since(normalized_orders, email, cycle_start_dt):
             already_ordered.append({"name": name, "email": email})
             continue
 
