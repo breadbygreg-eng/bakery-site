@@ -646,17 +646,19 @@ def sync_lists():
 
 @app.route('/tasks/vip-auto-order', methods=['GET', 'POST'])
 def vip_auto_order_task():
-    """Auto-order Last Loaf for Active VIPs 1 hour past the ordering deadline if they have not ordered yet."""
+    """Auto-order Last Loaf for Active VIPs 1 hour past the ordering deadline (Review Only by default until Settings['VIP Auto-Order Mode'] == 'Auto')."""
     if not _is_authorized_task():
         return jsonify({"error": "Unauthorized"}), 401
     try:
         force = request.args.get('force', '').lower() in ('1', 'true', 'yes')
         dry_run = request.args.get('dry_run', '').lower() in ('1', 'true', 'yes')
+        live = request.args.get('live', '').lower() in ('1', 'true', 'yes')
         result = vip_auto_order.run_vip_auto_order(
             get_sheet(),
             send_vip_email,
             force=force,
             dry_run=dry_run,
+            live=live,
         )
         return jsonify(result), 200
     except Exception as e:

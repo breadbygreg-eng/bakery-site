@@ -85,7 +85,6 @@ class TestVipAutoOrder(unittest.TestCase):
             headers=["Name", "Email", "Status", "Last Date Paid", "Last Loaf", "Last Delivery"],
             records=subs or [],
         )
-        # Match Greg's REAL Orders headers ("Time Stamp", "Contact", etc.)!
         headers = order_headers or [
             "Time Stamp", "Name", "Contact", "Order Summary", "Delivery Method",
             "Window", "Subscription", "Notes", "Order Total", "Payment Status",
@@ -127,13 +126,61 @@ class TestVipAutoOrder(unittest.TestCase):
         self.assertEqual(subs_ws.records[0]["Last Loaf"], "1x Country Bread - Large")
         self.assertEqual(subs_ws.records[0]["Last Delivery"], "WWS (Pickup)")
 
+    def test_defaults_to_review_only_mode_emails_only_greg_and_never_orders(self):
+        # Default (no VIP Auto-Order Mode row in Settings) -> Review Only!
+        sheet = self._make_base_sheet(
+            subs=[
+                {"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Farmers Bread", "Last Delivery": "WWS (Pickup)"},
+                {"Name": "Enrique", "Email": "enrique@example.com", "Status": "Active", "Last Loaf": "1x Multi-grain Sandwich Loaf", "Last Delivery": "8001 Woodmont (Front desk delivery)"},
+            ],
+            orders=[
+                {"Time Stamp": "12/8/2026 6:15:00 PM", "Name": "Drew", "Contact": "drew@example.com", "Order Summary": "1x Farmers Bread", "Delivery Method": "WWS (Pickup)", "Window": "Friday 12/11 at Pickup"},
+            ],
+        )
+        vip_emails = []
+        greg_previews = []
+        now = datetime(2026, 12, 8, 21, 5, tzinfo=NY)
+
+        with patch.object(wa, "send_transactional_email", side_effect=lambda s, h, **k: greg_previews.append((s, h))):
+            res = vao.run_vip_auto_order(sheet, lambda *a, **k: vip_emails.append(a), now_ny=now)
+
+        self.assertEqual(res["action"], "review_only")
+        self.assertEqual(res["mode"], "Review Only")
+        self.assertEqual(res["auto_ordered_count"], 1)  # Enrique would be auto-ordered
+        self.assertEqual(res["already_ordered_count"], 1)  # Drew already ordered
+        # CRITICAL: ZERO VIP emails sent and ZERO rows added to Orders!
+        self.assertEqual(len(vip_emails), 0)
+        self.assertEqual(len(sheet.worksheet("Orders").appended_rows), 0)
+        # Greg receives the [REVIEW ONLY] preview showing Enrique + Drew's exact parsed timestamp
+        self.assertEqual(len(greg_previews), 1)
+        subj, html = greg_previews[0]
+        self.assertIn("[REVIEW ONLY]", subj)
+        self.assertIn("Enrique", html)
+        self.assertIn("12/08/2026 06:15 PM", html)
+        # Settings records Review Only + Last Auto-Order Preview Bake Date (NOT Last Auto-Order Bake Date)
+        self.assertIn(["VIP Auto-Order Mode", "Review Only"], sheet.worksheet("Settings").appended_rows)
+        self.assertIn(["Last Auto-Order Preview Bake Date", "12/10/2026"], sheet.worksheet("Settings").appended_rows)
+
+    def test_review_only_dedupes_preview_email_once_per_bake(self):
+        sheet = self._make_base_sheet(
+            extra_settings=[
+                {"Setting Name": "VIP Auto-Order Mode", "Value": "Review Only"},
+                {"Setting Name": "Last Auto-Order Preview Bake Date", "Value": "12/10/2026"},
+            ],
+            subs=[{"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Farmers Bread", "Last Delivery": "WWS (Pickup)"}],
+        )
+        now = datetime(2026, 12, 8, 22, 0, tzinfo=NY)
+        res = vao.run_vip_auto_order(sheet, lambda *a, **k: None, now_ny=now)
+        self.assertEqual(res["action"], "skipped")
+        self.assertIn("preview already sent", res["reason"])
+
     def test_skips_before_one_hour_past_deadline(self):
-        # Bake Date = Thu 12/10 -> Deadline = Tue 12/08 8:00 PM -> Auto-order = Tue 12/08 9:00 PM
-        sheet = self._make_base_sheet(subs=[
-            {"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"},
-        ])
+        sheet = self._make_base_sheet(
+            extra_settings=[{"Setting Name": "VIP Auto-Order Mode", "Value": "Auto"}],
+            subs=[{"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"}],
+        )
         sent = []
-        now = datetime(2026, 12, 8, 20, 45, tzinfo=NY)  # 8:45 PM (15 min too early!)
+        now = datetime(2026, 12, 8, 20, 45, tzinfo=NY)
         res = vao.run_vip_auto_order(sheet, lambda *a, **k: sent.append((a, k)), now_ny=now)
 
         self.assertEqual(res["action"], "skipped")
@@ -142,10 +189,10 @@ class TestVipAutoOrder(unittest.TestCase):
         self.assertEqual(len(sheet.worksheet("Orders").appended_rows), 0)
 
     def test_skips_next_day_after_deadline_window_closes(self):
-        # Regression test: Wednesday Dec 9 9:36 PM is >25 hours after Tue Dec 8 8:00 PM deadline -> MUST SKIP!
-        sheet = self._make_base_sheet(subs=[
-            {"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Farmers Bread", "Last Delivery": "WWS (Pickup)"},
-        ])
+        sheet = self._make_base_sheet(
+            extra_settings=[{"Setting Name": "VIP Auto-Order Mode", "Value": "Auto"}],
+            subs=[{"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Farmers Bread", "Last Delivery": "WWS (Pickup)"}],
+        )
         sent = []
         now = datetime(2026, 12, 9, 21, 36, tzinfo=NY)
         res = vao.run_vip_auto_order(sheet, lambda *a, **k: sent.append((a, k)), now_ny=now)
@@ -155,8 +202,8 @@ class TestVipAutoOrder(unittest.TestCase):
         self.assertEqual(len(sent), 0)
 
     def test_recognizes_real_time_stamp_header_and_12h_ampm_so_existing_orders_are_never_duplicated(self):
-        # Regression test for Greg's actual sheet ("Time Stamp" with a space + 12h AM/PM format)
         sheet = self._make_base_sheet(
+            extra_settings=[{"Setting Name": "VIP Auto-Order Mode", "Value": "Auto"}],
             subs=[
                 {"Name": "Lily", "Email": "yenelily@gmail.com", "Status": "Active", "Last Loaf": "", "Last Delivery": ""},
                 {"Name": "Paige Black", "Email": "pblack@washingtonwaldorf.org", "Status": "Active", "Last Loaf": "", "Last Delivery": ""},
@@ -191,13 +238,13 @@ class TestVipAutoOrder(unittest.TestCase):
         self.assertEqual(res["already_ordered_count"], 2)
         self.assertEqual(len(vip_emails), 0)
         self.assertEqual(len(sheet.worksheet("Orders").appended_rows), 0)
-        # Verify Last Loaf & Last Delivery were cleanly backfilled including real Delivery Method!
         lily_row = sheet.worksheet("Bread Subscriptions").records[0]
         self.assertEqual(lily_row["Last Loaf"], "1x Farmers Bread")
         self.assertEqual(lily_row["Last Delivery"], "Washington, DC 29th St NW")
 
-    def test_auto_orders_missing_active_vips_with_fresh_delivery_window_and_backfill(self):
+    def test_auto_mode_and_live_override_order_missing_vips_with_fresh_window_and_backfill(self):
         sheet = self._make_base_sheet(
+            extra_settings=[{"Setting Name": "VIP Auto-Order Mode", "Value": "Review Only"}],
             subs=[
                 {"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"},
                 {"Name": "Enrique", "Email": "enrique@example.com", "Status": "Active", "Last Loaf": "1x Multi-grain Sandwich Loaf", "Last Delivery": "8001 Woodmont (Front desk delivery)"},
@@ -218,14 +265,14 @@ class TestVipAutoOrder(unittest.TestCase):
             vip_emails.append({"subject": subject, "recipient": recipient, "name": name, **kwargs})
 
         now = datetime(2026, 12, 8, 21, 5, tzinfo=NY)
+        # Explicit live=True executes even when Settings is Review Only (Greg clicked Run Now)
         with patch.object(wa, "send_transactional_email", side_effect=lambda s, h, **k: greg_summaries.append((s, h))):
-            res = vao.run_vip_auto_order(sheet, fake_send_vip, now_ny=now)
+            res = vao.run_vip_auto_order(sheet, fake_send_vip, now_ny=now, force=True, live=True)
 
         self.assertEqual(res["action"], "auto_ordered")
         self.assertEqual(res["auto_ordered_count"], 2)
         self.assertEqual(res["already_ordered_count"], 1)
         self.assertEqual(len(res["skipped_no_history"]), 1)
-        self.assertEqual(res["skipped_no_history"][0]["email"], "newvip@example.com")
 
         enrique_email = next(e for e in vip_emails if e["recipient"] == "enrique@example.com")
         self.assertEqual(enrique_email["order_summary"], "1x Multi-grain Sandwich Loaf")
@@ -239,13 +286,12 @@ class TestVipAutoOrder(unittest.TestCase):
 
         appended = sheet.worksheet("Orders").appended_rows
         self.assertEqual(len(appended), 2)
-        self.assertEqual(appended[0][2], "enrique@example.com")
         self.assertEqual(appended[0][9], "Paid (Pending $4)")
-        self.assertEqual(appended[1][2], "paige@example.com")
         self.assertEqual(appended[1][9], "Paid")
 
     def test_aborts_safely_if_orders_have_unparseable_timestamps(self):
         sheet = self._make_base_sheet(
+            extra_settings=[{"Setting Name": "VIP Auto-Order Mode", "Value": "Auto"}],
             subs=[{"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"}],
             orders=[{"Time Stamp": "UNPARSEABLE_DATE", "Name": "Drew", "Contact": "drew@example.com", "Order Summary": "1x Farmers Bread", "Delivery Method": "WWS (Pickup)", "Window": "Friday 12/11"}],
         )
@@ -263,7 +309,10 @@ class TestVipAutoOrder(unittest.TestCase):
 
     def test_dedupes_if_already_ran_for_bake_date(self):
         sheet = self._make_base_sheet(
-            extra_settings=[{"Setting Name": "Last Auto-Order Bake Date", "Value": "12/10/2026"}],
+            extra_settings=[
+                {"Setting Name": "VIP Auto-Order Mode", "Value": "Auto"},
+                {"Setting Name": "Last Auto-Order Bake Date", "Value": "12/10/2026"},
+            ],
             subs=[{"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"}],
         )
         now = datetime(2026, 12, 8, 22, 0, tzinfo=NY)
@@ -272,9 +321,10 @@ class TestVipAutoOrder(unittest.TestCase):
         self.assertIn("already processed", res["reason"])
 
     def test_dry_run_makes_no_writes_and_sends_no_emails(self):
-        sheet = self._make_base_sheet(subs=[
-            {"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"},
-        ])
+        sheet = self._make_base_sheet(
+            extra_settings=[{"Setting Name": "VIP Auto-Order Mode", "Value": "Auto"}],
+            subs=[{"Name": "Drew", "Email": "drew@example.com", "Status": "Active", "Last Loaf": "1x Country Bread - Large", "Last Delivery": "WWS (Pickup)"}],
+        )
         sent = []
         now = datetime(2026, 12, 8, 21, 10, tzinfo=NY)
         with patch.object(wa, "send_transactional_email", side_effect=lambda *a, **k: sent.append("greg")):

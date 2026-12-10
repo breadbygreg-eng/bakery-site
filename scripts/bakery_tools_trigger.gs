@@ -151,7 +151,7 @@ function runVipAutoOrderNow() {
   );
   if (confirm !== ui.Button.YES) return;
 
-  const res = _callBakeryTask_('/tasks/vip-auto-order?force=1');
+  const res = _callBakeryTask_('/tasks/vip-auto-order?force=1&live=1');
   if (res.code === 200) {
     const data = JSON.parse(res.body);
     ui.alert(

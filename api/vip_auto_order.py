@@ -254,18 +254,27 @@ def find_latest_order_for_email(normalized_orders, email):
     return matches[-1][2]
 
 
-def has_ordered_since(normalized_orders, email, cycle_start_dt):
-    """Return True if `email` has an order row in `Orders` at or after `cycle_start_dt`."""
+def find_order_since(normalized_orders, email, cycle_start_dt):
+    """Return the most recent order row for `email` at or after `cycle_start_dt`, or None."""
     target = (email or "").strip().lower()
     if not target:
-        return False
-    for row in normalized_orders:
+        return None
+    matches = []
+    for idx, row in enumerate(normalized_orders):
         if row.get("email") != target:
             continue
         ts = row.get("timestamp")
         if ts and ts >= cycle_start_dt:
-            return True
-    return False
+            matches.append((ts, idx, row))
+    if not matches:
+        return None
+    matches.sort(key=lambda item: (item[0], item[1]))
+    return matches[-1][2]
+
+
+def has_ordered_since(normalized_orders, email, cycle_start_dt):
+    """Return True if `email` has an order row in `Orders` at or after `cycle_start_dt`."""
+    return find_order_since(normalized_orders, email, cycle_start_dt) is not None
 
 
 def resolve_current_delivery_window(logistics_choice, settings, fallback_window=""):
@@ -289,8 +298,36 @@ def check_menu_availability(loaf_summary, active_menu_names):
     return any(name.lower() in lower_summary for name in active_menu_names if name)
 
 
-def render_auto_order_summary_html(bake_date_str, auto_ordered, already_ordered, skipped_no_history, warnings):
-    """Render concise HTML summary sent to Greg after VIP auto-orders execute."""
+def render_auto_order_summary_html(
+    bake_date_str,
+    auto_ordered,
+    already_ordered,
+    skipped_no_history,
+    warnings,
+    review_only=False,
+):
+    """Render concise HTML summary (or Review-Only Preview) sent to Greg."""
+    if review_only:
+        header_title = "VIP Auto-Order Preview (Review Only)"
+        header_sub = f"Bake Date: {escape(bake_date_str)} &bull; NO orders placed &bull; NO VIP emails sent"
+        section_heading = f"VIPs Who WOULD Be Auto-Ordered &amp; Emailed ({len(auto_ordered)})"
+        empty_msg = "No VIPs would be auto-ordered &mdash; every active VIP with a loaf on file already ordered before the cutoff!"
+        review_banner = """
+            <div style="background:#fffbeb;border:1px solid #f6e05e;border-left:5px solid #d69e2e;padding:14px 18px;margin-bottom:20px;border-radius:4px;">
+                <p style="margin:0 0 8px 0;"><strong>Review-Only Safety Mode Active:</strong> Nothing was written to <code>Orders</code> and <strong>zero emails were sent to VIPs</strong>.</p>
+                <p style="margin:0;font-size:0.9rem;color:#555;">
+                    &bull; To place the orders above right now, click <strong>&#x1F35E; Bakery Tools &rarr; Run VIP Auto-Orders Now</strong> (or reply in chat).<br>
+                    &bull; Once you're confident the check is accurate, change <code>VIP Auto-Order Mode</code> in your <code>Settings</code> tab from <strong>Review Only</strong> to <strong>Auto</strong> to enable automatic ordering &amp; emails.
+                </p>
+            </div>
+        """
+    else:
+        header_title = "VIP Auto-Order Summary"
+        header_sub = f"Bake Date: {escape(bake_date_str)} &bull; 1 Hour Post-Deadline Run"
+        section_heading = f"Auto-Ordered ({len(auto_ordered)})"
+        empty_msg = "All active VIPs with a loaf on file had already ordered before the cutoff!"
+        review_banner = ""
+
     if auto_ordered:
         auto_rows = "".join(
             f"<tr>"
@@ -306,7 +343,7 @@ def render_auto_order_summary_html(bake_date_str, auto_ordered, already_ordered,
                 <thead>
                     <tr style="background:#fdfaf5;text-align:left;">
                         <th style="padding:8px;border-bottom:2px solid #d4a373;">Subscriber</th>
-                        <th style="padding:8px;border-bottom:2px solid #d4a373;">Auto-Ordered Loaf</th>
+                        <th style="padding:8px;border-bottom:2px solid #d4a373;">Loaf</th>
                         <th style="padding:8px;border-bottom:2px solid #d4a373;">Delivery / Pickup</th>
                         <th style="padding:8px;border-bottom:2px solid #d4a373;">Status</th>
                     </tr>
@@ -315,12 +352,31 @@ def render_auto_order_summary_html(bake_date_str, auto_ordered, already_ordered,
             </table>
         """
     else:
-        auto_section = "<p style='color:#27ae60;font-weight:bold;'>All active VIPs with a loaf on file had already ordered before the cutoff!</p>"
+        auto_section = f"<p style='color:#27ae60;font-weight:bold;'>{empty_msg}</p>"
 
-    already_html = (
-        "<ul>" + "".join(f"<li>{escape(x['name'])} ({escape(x['email'])})</li>" for x in already_ordered) + "</ul>"
-        if already_ordered else "<p style='color:#666;'>None</p>"
-    )
+    if already_ordered:
+        already_rows = "".join(
+            f"<tr>"
+            f"<td style='padding:8px;border-bottom:1px solid #eee;'><strong>{escape(x['name'])}</strong><br><small style='color:#666;'>{escape(x['email'])}</small></td>"
+            f"<td style='padding:8px;border-bottom:1px solid #eee;'>{escape(x.get('loaf') or 'On file')}</td>"
+            f"<td style='padding:8px;border-bottom:1px solid #eee;'>{escape(x.get('ordered_at') or '')}</td>"
+            f"</tr>"
+            for x in already_ordered
+        )
+        already_html = f"""
+            <table style="width:100%;border-collapse:collapse;font-size:0.9rem;margin-top:8px;">
+                <thead>
+                    <tr style="background:#f9fafb;text-align:left;">
+                        <th style="padding:8px;border-bottom:2px solid #ddd;">Subscriber</th>
+                        <th style="padding:8px;border-bottom:2px solid #ddd;">Order Found</th>
+                        <th style="padding:8px;border-bottom:2px solid #ddd;">Ordered At</th>
+                    </tr>
+                </thead>
+                <tbody>{already_rows}</tbody>
+            </table>
+        """
+    else:
+        already_html = "<p style='color:#666;'>None</p>"
 
     skipped_html = ""
     if skipped_no_history:
@@ -345,11 +401,12 @@ def render_auto_order_summary_html(bake_date_str, auto_ordered, already_ordered,
 <body style="font-family:Lato,Helvetica,Arial,sans-serif;color:#333;line-height:1.5;background:#f4f4f4;padding:20px;">
     <div style="max-width:680px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;border:1px solid #ddd;">
         <div style="background:#5d4037;color:#fff;padding:20px 24px;border-bottom:4px solid #d4a373;">
-            <h2 style="margin:0;">VIP Auto-Order Summary</h2>
-            <p style="margin:6px 0 0;color:#d4a373;font-size:0.9rem;">Bake Date: {escape(bake_date_str)} &bull; 1 Hour Post-Deadline Run</p>
+            <h2 style="margin:0;">{header_title}</h2>
+            <p style="margin:6px 0 0;color:#d4a373;font-size:0.9rem;">{header_sub}</p>
         </div>
         <div style="padding:24px;">
-            <h3 style="color:#5d4037;margin-top:0;">Auto-Ordered ({len(auto_ordered)})</h3>
+            {review_banner}
+            <h3 style="color:#5d4037;margin-top:0;">{section_heading}</h3>
             {auto_section}
             {warning_html}
             {skipped_html}
@@ -361,10 +418,17 @@ def render_auto_order_summary_html(bake_date_str, auto_ordered, already_ordered,
 </html>"""
 
 
-def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_run=False, api_key=None):
+def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_run=False, live=False, api_key=None):
     """
-    Check Active VIPs at 1 hour past the ordering deadline and auto-order their Last Loaf
-    with their Last Delivery destination (+ this week's live window) if they haven't ordered yet.
+    Check Active VIPs at 1 hour past the ordering deadline.
+
+    Safety Mode (`Settings["VIP Auto-Order Mode"]`, defaults to `"Review Only"`):
+    - In `"Review Only"` mode (default unless `live=True` or Settings is set to `"Auto"`):
+      Emails ONLY Greg a preview table showing who WOULD be auto-ordered and who ALREADY ordered
+      (with exact parsed timestamps). Writes ZERO rows to `Orders` and sends ZERO emails to VIPs!
+    - In `"Auto"` mode (or when Greg explicitly triggers with `live=True`):
+      Appends the missing Active VIP orders to `Orders`, sends confirmation emails to those VIPs,
+      and emails Greg the summary.
     """
     now = now_ny or datetime.now(NY_TZ)
     settings_ws = sheet.worksheet("Settings")
@@ -377,7 +441,11 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
 
     next_bake_raw = str(settings.get("Next Bake Date", "")).strip()
     last_auto_raw = str(settings.get("Last Auto-Order Bake Date", "")).strip()
+    last_preview_raw = str(settings.get("Last Auto-Order Preview Bake Date", "")).strip()
     store_status = str(settings.get("Store Status", "")).strip()
+    mode_raw = str(settings.get("VIP Auto-Order Mode", "")).strip()
+    is_auto_mode = live or (mode_raw.lower() == "auto")
+    review_only = (not dry_run) and (not is_auto_mode)
 
     if not next_bake_raw:
         return {"action": "skipped", "reason": "Next Bake Date is empty"}
@@ -396,6 +464,8 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
             return {"action": "skipped", "reason": "Store Status is Closed"}
         if last_auto_raw == next_bake_raw:
             return {"action": "skipped", "reason": f"Auto-orders already processed for {next_bake_raw}"}
+        if review_only and last_preview_raw == next_bake_raw:
+            return {"action": "skipped", "reason": f"Review-only preview already sent for {next_bake_raw}"}
         if now < auto_order_at:
             return {
                 "action": "skipped",
@@ -442,6 +512,8 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
     except Exception:
         pass
 
+    should_execute_live = (not dry_run) and (not review_only)
+
     header_map = {}
     if not dry_run:
         header_map = ensure_columns(subs_ws, [COL_LAST_LOAF, COL_LAST_DELIVERY])
@@ -477,8 +549,15 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
                     if not dry_run and COL_LAST_DELIVERY in header_map:
                         subs_ws.update_cell(row_idx, header_map[COL_LAST_DELIVERY], last_delivery)
 
-        if has_ordered_since(normalized_orders, email, cycle_start_dt):
-            already_ordered.append({"name": name, "email": email})
+        existing_order = find_order_since(normalized_orders, email, cycle_start_dt)
+        if existing_order:
+            ordered_ts = existing_order.get("timestamp")
+            already_ordered.append({
+                "name": name,
+                "email": email,
+                "loaf": existing_order.get("loaf") or "",
+                "ordered_at": ordered_ts.strftime("%m/%d/%Y %I:%M %p") if ordered_ts else "",
+            })
             continue
 
         if not last_loaf:
@@ -508,7 +587,7 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
         }
         auto_ordered.append(entry)
 
-        if not dry_run:
+        if should_execute_live:
             orders_ws.append_row([
                 now.strftime("%m/%d/%Y %H:%M:%S"),
                 name,
@@ -539,10 +618,23 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
                 intro_html=auto_intro,
             )
 
-    if not dry_run:
+    if review_only:
+        # Ensure VIP Auto-Order Mode is visible in Settings so Greg can flip it to "Auto" whenever ready
+        if not mode_raw:
+            wa.upsert_setting_value(settings_ws, "VIP Auto-Order Mode", "Review Only")
+        wa.upsert_setting_value(settings_ws, "Last Auto-Order Preview Bake Date", next_bake_raw)
+        preview_html = render_auto_order_summary_html(
+            next_bake_raw, auto_ordered, already_ordered, skipped_no_history, warnings, review_only=True
+        )
+        wa.send_transactional_email(
+            f"[REVIEW ONLY] VIP Auto-Order Check ({bake_short}) — {len(auto_ordered)} to email",
+            preview_html,
+            api_key=api_key,
+        )
+    elif should_execute_live:
         wa.upsert_setting_value(settings_ws, "Last Auto-Order Bake Date", next_bake_raw)
         summary_html = render_auto_order_summary_html(
-            next_bake_raw, auto_ordered, already_ordered, skipped_no_history, warnings
+            next_bake_raw, auto_ordered, already_ordered, skipped_no_history, warnings, review_only=False
         )
         wa.send_transactional_email(
             f"Aiara Bakery VIP Auto-Order Summary ({bake_short})",
@@ -550,8 +642,10 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
             api_key=api_key,
         )
 
+    action_label = "dry_run" if dry_run else ("review_only" if review_only else "auto_ordered")
     return {
-        "action": "dry_run" if dry_run else "auto_ordered",
+        "action": action_label,
+        "mode": "Auto" if is_auto_mode else "Review Only",
         "next_bake_date": next_bake_raw,
         "auto_order_at": auto_order_at.isoformat(),
         "auto_ordered_count": len(auto_ordered),
