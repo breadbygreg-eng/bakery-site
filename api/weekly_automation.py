@@ -534,17 +534,25 @@ def render_vip_email_html(bake_dt, deadline_dt, menu_items, settings, is_monthly
 
     included_rows = []
     premium_rows = []
+    addon_rows = []
     for item in menu_items:
         if str(item.get("Status", "")).strip() != "Active":
             continue
-        if str(item.get("VIP", "")).strip().lower() == "no":
+        vip_flag = str(item.get("VIP", "")).strip().lower()
+        if vip_flag == "no":
             continue
         name = escape(str(item.get("Item Name", "")).strip())
         tasting = escape(str(item.get("Tasting Notes", "")).strip())
         desc = escape(str(item.get("Description", "")).strip())
         tasting_html = f'<span style="display:block;font-size:0.88rem;color:#3d3530;margin-top:4px;">{tasting}</span>' if tasting else ""
         desc_html = f'<span class="item-desc">{("Ingredients: " + desc) if tasting and desc else desc}</span>' if desc else ""
-        if "multi-grain" in name.lower():
+        if vip_flag in ("add-on", "addon", "special", "extra"):
+            price = escape(format_price(item.get("Price", "")))
+            addon_rows.append(
+                f'<tr><td style="padding-right: 12px;"><strong>{name}</strong>{tasting_html}{desc_html}</td>'
+                f'<td align="right"><span class="tag-addon">{price} Add-on</span></td></tr>'
+            )
+        elif "multi-grain" in name.lower():
             premium_rows.append(
                 f'<tr><td style="padding-right: 12px;"><strong>{name}</strong>{tasting_html}{desc_html}</td>'
                 f'<td align="right"><span class="tag-upgrade">+$4.00 VIP Upgrade</span></td></tr>'
@@ -609,6 +617,13 @@ def render_vip_email_html(bake_dt, deadline_dt, menu_items, settings, is_monthly
             <table class="menu-table">{''.join(premium_rows)}</table>
         """
 
+    addon_section = ""
+    if addon_rows:
+        addon_section = f"""
+            <h3 class="menu-category">Holiday Specials &amp; Add-ons (Not Included in Subscription)</h3>
+            <table class="menu-table">{''.join(addon_rows)}</table>
+        """
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -634,6 +649,7 @@ def render_vip_email_html(bake_dt, deadline_dt, menu_items, settings, is_monthly
         .item-desc {{ display: block; font-size: 0.82rem; color: #666666; font-style: italic; margin-top: 3px; }}
         .tag-included {{ font-size: 0.75rem; color: #27ae60; font-weight: bold; text-transform: uppercase; white-space: nowrap; }}
         .tag-upgrade {{ font-size: 0.75rem; color: #c0392b; font-weight: bold; text-transform: uppercase; white-space: nowrap; }}
+        .tag-addon {{ font-size: 0.75rem; color: #5d4037; background-color: #fdfaf5; border: 1px solid #d4a373; padding: 3px 7px; border-radius: 3px; font-weight: bold; text-transform: uppercase; white-space: nowrap; }}
         .btn {{ display: block; text-align: center; background-color: #5d4037; color: #ffffff !important; padding: 18px; text-decoration: none; font-weight: bold; border-radius: 4px; text-transform: uppercase; letter-spacing: 1.2px; margin: 26px 0; font-family: 'Roboto Slab', Georgia, serif; border: 2px solid #d4a373; }}
         .logistics {{ background-color: #fdfaf5; padding: 20px; border-left: 4px solid #d4a373; border-radius: 4px; font-size: 0.92rem; margin: 22px 0; }}
         .logistics h4 {{ font-family: 'Roboto Slab', Georgia, serif; color: #5d4037; margin: 0 0 10px 0; font-size: 1.05rem; }}
@@ -668,6 +684,7 @@ def render_vip_email_html(bake_dt, deadline_dt, menu_items, settings, is_monthly
             <table class="menu-table">{''.join(included_rows)}</table>
 
             {premium_section}
+            {addon_section}
 
             <a href="{VIP_URL}" class="btn">{cta_label}</a>
 

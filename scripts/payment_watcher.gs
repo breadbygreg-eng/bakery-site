@@ -569,9 +569,13 @@ function _loadOrders_(sheet) {
     const status = String(row[9] || '').trim();
     if (!name && !email) continue;
 
-    const isPendingUpgrade = /pending\s*\$4/i.test(status);
-    const isPending = /^pending$/i.test(status);
-    const totalAmount = _parseDollarAmount_(totalRaw);
+    const pendingBalanceMatch = status.match(/pending\s*\$([\d,]+(?:\.\d{1,2})?)/i);
+    const pendingBalance = pendingBalanceMatch ? _parseDollarAmount_(pendingBalanceMatch[1]) : null;
+    const isPendingUpgrade = pendingBalance !== null && _centsEq_(pendingBalance, VIP_UPGRADE_AMOUNT);
+    const isPending = /^pending$/i.test(status) || (pendingBalance !== null && !isPendingUpgrade);
+    const totalAmount = (pendingBalance !== null && !isPendingUpgrade)
+      ? pendingBalance
+      : _parseDollarAmount_(totalRaw);
 
     records.push({
       rowNumber: r + 1,

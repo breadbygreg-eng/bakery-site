@@ -124,6 +124,77 @@ def has_multigrain_upgrade(order_summary):
     """Return True when the selection includes a Multi-grain upgrade item."""
     return "multi-grain" in (order_summary or "").lower()
 
+VIP_ADDON_VALUES = {"add-on", "addon", "special", "extra"}
+
+def is_vip_addon_item(item):
+    """Return True when a Menu row is a full-price VIP Add-on (not included in subscription)."""
+    return str(item.get("VIP", "")).strip().lower() in VIP_ADDON_VALUES
+
+def _parse_float_price(value):
+    try:
+        return float(str(value or "0").replace("$", "").replace(",", "").strip())
+    except (ValueError, TypeError):
+        return 0.0
+
+def calculate_vip_order_pricing(order_summary, menu_items):
+    """
+    Split a VIP portal order into subscription loaves vs full-price one-off add-ons.
+    - Subscription loaves: covered by VIP ($0), except Multi-grain ($4.00 upgrade per loaf).
+    - Add-on items (Menu VIP='Add-on'): charged at full retail price with NO VIP discount.
+    """
+    menu_by_name = {
+        str(m.get("Item Name", "")).strip().lower(): m
+        for m in (menu_items or [])
+        if m.get("Item Name")
+    }
+    parsed_items = parse_order_items(order_summary)
+    subscription_items = []
+    addon_items = []
+    addon_total = 0.0
+    upgrade_fee = 0.0
+
+    for item in parsed_items:
+        qty = int(item["qty"]) if str(item.get("qty", "")).isdigit() else 1
+        menu_row = menu_by_name.get(item["name"].strip().lower())
+        if menu_row and is_vip_addon_item(menu_row):
+            unit_price = _parse_float_price(menu_row.get("Price", 0))
+            line_total = round(unit_price * qty, 2)
+            addon_total = round(addon_total + line_total, 2)
+            addon_items.append({**item, "unit_price": unit_price, "line_total": line_total})
+        else:
+            subscription_items.append(item)
+            if has_multigrain_upgrade(item["name"]):
+                upgrade_fee = round(upgrade_fee + (4.00 * qty), 2)
+
+    total_due = round(addon_total + upgrade_fee, 2)
+    has_sub_loaf = len(subscription_items) > 0
+    sub_summary = ", ".join(i["display"] for i in subscription_items)
+
+    if has_sub_loaf and total_due == 0:
+        order_total_label = "VIP Prepaid"
+        payment_status = "Paid"
+    elif has_sub_loaf and total_due > 0:
+        order_total_label = f"VIP + ${total_due:.2f}"
+        if addon_total == 0 and upgrade_fee == 4.00:
+            payment_status = "Paid (Pending $4)"
+        else:
+            payment_status = f"Paid (Pending ${total_due:.2f})"
+    else:
+        order_total_label = f"${total_due:.2f}"
+        payment_status = "Pending" if total_due > 0 else "Paid"
+
+    return {
+        "subscription_items": subscription_items,
+        "addon_items": addon_items,
+        "has_subscription_loaf": has_sub_loaf,
+        "subscription_summary": sub_summary,
+        "addon_total": addon_total,
+        "upgrade_fee": upgrade_fee,
+        "total_due": total_due,
+        "order_total_label": order_total_label,
+        "payment_status": payment_status,
+    }
+
 def format_currency(value, default="0.00"):
     """Format a currency amount safely to two decimal places."""
     if value is None:
@@ -287,25 +358,64 @@ def send_subscription_email(subject, recipient, name=None):
     """
     call_brevo_api(subject, recipient, html_content)
 
-def send_vip_email(subject, recipient, name=None, order_summary="", logistics="", logistics_details="", notes="", intro_html=None):
+def send_vip_email(
+    subject,
+    recipient,
+    name=None,
+    order_summary="",
+    logistics="",
+    logistics_details="",
+    notes="",
+    intro_html=None,
+    addon_total=0.0,
+    upgrade_fee=None,
+    total_due=None,
+    has_subscription_loaf=True,
+):
     safe_name = html.escape(name.strip()) if name else ""
     order_items = parse_order_items(order_summary)
     receipt_rows = build_receipt_rows_html(order_items)
     pickup_details_html = build_pickup_details_html(logistics, logistics_details, notes)
     has_premium = has_multigrain_upgrade(order_summary)
-    intro_paragraph = intro_html or "Your VIP loaf for this week is locked in. We've added it to the bake list!"
+    addon_amt = float(addon_total or 0.0)
+    upgrade_amt = float(upgrade_fee) if upgrade_fee is not None else (4.00 if has_premium else 0.0)
+    due_amt = float(total_due) if total_due is not None else round(addon_amt + upgrade_amt, 2)
+    intro_paragraph = intro_html or "Your VIP order for this week is locked in. We've added it to the bake list!"
 
-    if has_premium:
-        upgrade_notice = """
-            <div style="background:#fff5f5;padding:15px;border:1px solid #feb2b2;border-left:4px solid #c53030;border-radius:4px;margin:20px 0;color:#9b2c2c;">
-                <p style="margin:0 0 8px 0;"><strong>Multi-grain Upgrade Fee ($4.00):</strong> Your VIP subscription covers your weekly loaf, with a <strong>$4.00 upgrade fee</strong> for the Multi-grain selection.</p>
-                <p style="margin:0;font-size:0.9em;">Please send $4.00 via Venmo to <strong>@aiarabakery</strong> (or Zelle to <strong>breadbygreg@gmail.com</strong>).</p>
-            </div>
-        """
-    else:
+    if has_subscription_loaf and due_amt == 0:
+        status_cell_html = '<td style="padding:12px 0 0 0;text-align:right;font-weight:bold;color:#166534;">VIP Prepaid</td>'
         upgrade_notice = """
             <div style="background:#fdfaf5;padding:15px;border-left:4px solid #d4a373;margin:20px 0;">
                 <p style="margin:0;"><strong>Status:</strong> Your loaf is covered by your monthly VIP subscription &mdash; no additional payment is due. We'll see you at pickup!</p>
+            </div>
+        """
+    elif addon_amt > 0:
+        formatted_due = f"{due_amt:.2f}"
+        formatted_addon = f"{addon_amt:.2f}"
+        status_label = f"VIP + ${formatted_due} Due" if has_subscription_loaf else f"${formatted_due} Due"
+        status_cell_html = f'<td style="padding:12px 0 0 0;text-align:right;font-weight:bold;color:#9b2c2c;">{status_label}</td>'
+        breakdown_parts = []
+        if has_subscription_loaf and upgrade_amt > 0:
+            breakdown_parts.append(f"Multi-grain VIP upgrade (${upgrade_amt:.2f})")
+        elif has_subscription_loaf:
+            breakdown_parts.append("Weekly loaf covered by VIP")
+        breakdown_parts.append(f"Holiday Add-on (${formatted_addon}, full price &mdash; not included in subscription)")
+        breakdown_text = " + ".join(breakdown_parts)
+        upgrade_notice = f"""
+            <div style="background:#fff5f5;padding:18px;border:1px solid #feb2b2;border-left:4px solid #c53030;border-radius:4px;margin:20px 0;color:#9b2c2c;">
+                <p style="margin:0 0 8px 0;"><strong>Payment Due Now: ${formatted_due}</strong></p>
+                <p style="margin:0 0 10px 0;font-size:0.92em;">{breakdown_text}.</p>
+                <p style="margin:0 0 12px 0;font-size:0.92em;">Please send <strong>${formatted_due}</strong> via Venmo to <strong>@aiarabakery</strong> (or Zelle to <strong>breadbygreg@gmail.com</strong>).</p>
+                <a href="https://venmo.com/aiarabakery" style="display:inline-block;background:#008CFF;color:#ffffff;padding:10px 20px;text-decoration:none;border-radius:4px;font-weight:bold;font-size:0.92em;">Pay ${formatted_due} with Venmo</a>
+            </div>
+        """
+    else:
+        formatted_due = f"{due_amt:.2f}"
+        status_cell_html = f'<td style="padding:12px 0 0 0;text-align:right;font-weight:bold;color:#9b2c2c;">VIP + ${formatted_due} Upgrade</td>'
+        upgrade_notice = f"""
+            <div style="background:#fff5f5;padding:15px;border:1px solid #feb2b2;border-left:4px solid #c53030;border-radius:4px;margin:20px 0;color:#9b2c2c;">
+                <p style="margin:0 0 8px 0;"><strong>Multi-grain Upgrade Fee (${formatted_due}):</strong> Your VIP subscription covers your weekly loaf, with a <strong>${formatted_due} upgrade fee</strong> for the Multi-grain selection.</p>
+                <p style="margin:0;font-size:0.9em;">Please send ${formatted_due} via Venmo to <strong>@aiarabakery</strong> (or Zelle to <strong>breadbygreg@gmail.com</strong>).</p>
             </div>
         """
 
@@ -329,7 +439,7 @@ def send_vip_email(subject, recipient, name=None, order_summary="", logistics=""
                     <tfoot>
                         <tr>
                             <td style="padding:12px 0 0 0;font-weight:bold;color:#5d4037;">Payment Status</td>
-                            <td style="padding:12px 0 0 0;text-align:right;font-weight:bold;color:#166534;">VIP Prepaid</td>
+                            {status_cell_html}
                         </tr>
                     </tfoot>
                 </table>
@@ -527,14 +637,16 @@ def early_access():
 def vip():
     try:
         sheet = get_sheet()
-        items = enrich_menu_items([i for i in sheet.worksheet("Menu").get_all_records() if i.get('Status') == 'Active' and str(i.get('VIP', '')).lower() != 'no'])
+        all_active = enrich_menu_items([i for i in sheet.worksheet("Menu").get_all_records() if i.get('Status') == 'Active'])
+        items = [i for i in all_active if str(i.get('VIP', '')).strip().lower() != 'no' and not is_vip_addon_item(i)]
+        addon_items = [i for i in all_active if is_vip_addon_item(i)]
         settings = {i['Setting Name']: i['Value'] for i in sheet.worksheet("Settings").get_all_records() if i.get('Setting Name')}
         bake_dt, _, _ = get_bake_settings()
         settings['Next Bake Date'] = f"{bake_dt.strftime('%B')} {bake_dt.day}"
         for key, set_key in [('window_list', 'Pickup Windows'), ('dc_window_list', 'DC Pickup Windows'), 
                              ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
             if settings.get(set_key): settings[key] = [w.strip() for w in settings[set_key].split(',')]
-        return render_template('vip.html', items=items, details=settings)
+        return render_template('vip.html', items=items, addon_items=addon_items, details=settings)
     except Exception as e: return f"VIP Error: {e}"
 
 @app.route('/vip-submit', methods=['POST'])
@@ -544,6 +656,9 @@ def vip_submit():
         name, contact = request.form.get('name'), request.form.get('contact').strip().lower()
         base_summary = request.form.get('order_summary', '')
         timestamp, sheet = datetime.now(ZoneInfo('America/New_York')), get_sheet()
+        menu_items = sheet.worksheet("Menu").get_all_records()
+        pricing = calculate_vip_order_pricing(base_summary, menu_items)
+
         loaf_size = "[SIZE UNKNOWN]"
         try:
             for row in sheet.worksheet("Bread Subscriptions").get_all_records():
@@ -551,17 +666,32 @@ def vip_submit():
                     loaf_size = row.get('Size', loaf_size)
                     break
         except: pass
-        order_summary = f"{base_summary} ({loaf_size})"
-        payment_status = "Paid (Pending $4)" if has_multigrain_upgrade(base_summary) else "Paid"
+
+        order_summary = f"{base_summary} ({loaf_size})" if pricing["has_subscription_loaf"] else base_summary
         logistics_choice = request.form.get('logistics', '')
         field_key = LOGISTICS_MAP.get(logistics_choice)
         logistics_details = request.form.get(field_key, 'N/A') if field_key else 'N/A'
         notes = (request.form.get('notes') or '').strip()
-        sheet.worksheet("Orders").append_row([timestamp.strftime("%m/%d/%Y %H:%M:%S"), name, contact, order_summary, logistics_choice, logistics_details, "Yes (VIP)", notes, "VIP Prepaid", payment_status], value_input_option='USER_ENTERED')
-        try:
-            vip_auto_order.record_vip_last_order(sheet, contact, base_summary, logistics_choice)
-        except Exception as loe:
-            print(f"Last Loaf Tracker Error: {loe}")
+        sheet.worksheet("Orders").append_row([
+            timestamp.strftime("%m/%d/%Y %H:%M:%S"),
+            name,
+            contact,
+            order_summary,
+            logistics_choice,
+            logistics_details,
+            "Yes (VIP)",
+            notes,
+            pricing["order_total_label"],
+            pricing["payment_status"],
+        ], value_input_option='USER_ENTERED')
+
+        # Record ONLY the subscription loaf (never one-off holiday add-ons) in Last Loaf tracker
+        if pricing["has_subscription_loaf"] and pricing["subscription_summary"]:
+            try:
+                vip_auto_order.record_vip_last_order(sheet, contact, pricing["subscription_summary"], logistics_choice)
+            except Exception as loe:
+                print(f"Last Loaf Tracker Error: {loe}")
+
         send_vip_email(
             "🍞 VIP Order Confirmed!",
             contact,
@@ -570,6 +700,10 @@ def vip_submit():
             logistics=logistics_choice,
             logistics_details=logistics_details,
             notes=notes,
+            addon_total=pricing["addon_total"],
+            upgrade_fee=pricing["upgrade_fee"],
+            total_due=pricing["total_due"],
+            has_subscription_loaf=pricing["has_subscription_loaf"],
         )
         return redirect(url_for(
             'vip_success',
@@ -578,6 +712,10 @@ def vip_submit():
             logistics=logistics_choice,
             logistics_details=logistics_details,
             notes=notes,
+            addon_total=f"{pricing['addon_total']:.2f}",
+            upgrade_fee=f"{pricing['upgrade_fee']:.2f}",
+            total_due=f"{pricing['total_due']:.2f}",
+            has_sub="1" if pricing["has_subscription_loaf"] else "0",
         ))
     except Exception as e: return f"Error: {e}"
 
@@ -699,6 +837,17 @@ def vip_success():
     logistics_details = request.args.get('logistics_details', '').strip()
     notes = request.args.get('notes', '').strip()
     has_premium = has_multigrain_upgrade(order_summary)
+    addon_total_float = _parse_float_price(request.args.get('addon_total', '0'))
+    upgrade_fee_float = _parse_float_price(
+        request.args.get('upgrade_fee', '4.00' if has_premium else '0')
+    )
+    total_due_arg = request.args.get('total_due')
+    total_due_float = (
+        _parse_float_price(total_due_arg)
+        if total_due_arg is not None
+        else round(addon_total_float + upgrade_fee_float, 2)
+    )
+    has_subscription_loaf = request.args.get('has_sub', '1') != '0'
     return render_template(
         'vip_success.html',
         name=name,
@@ -708,6 +857,13 @@ def vip_success():
         logistics_details=logistics_details,
         notes=notes,
         has_premium=has_premium,
+        addon_total=f"{addon_total_float:.2f}",
+        addon_total_float=addon_total_float,
+        upgrade_fee=f"{upgrade_fee_float:.2f}",
+        upgrade_fee_float=upgrade_fee_float,
+        total_due=f"{total_due_float:.2f}",
+        total_due_float=total_due_float,
+        has_subscription_loaf=has_subscription_loaf,
     )
     
 @app.route('/join')

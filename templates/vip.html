@@ -273,6 +273,40 @@
             text-transform: uppercase;
         }
 
+        .addon-section {
+            border-top: 4px solid var(--accent-gold);
+        }
+        .addon-subtitle {
+            margin: -6px 0 12px 0;
+            font-size: 0.88rem;
+            color: var(--ink-muted);
+        }
+        .addon-tag {
+            display: inline-block;
+            background: var(--cream-bg);
+            color: var(--primary-brown);
+            font-size: 0.72rem;
+            font-weight: bold;
+            padding: 2px 8px;
+            border: 1px solid var(--accent-gold);
+            border-radius: 3px;
+            margin-top: 6px;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+        }
+        .addon-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-shrink: 0;
+        }
+        .addon-price {
+            font-weight: bold;
+            color: var(--primary-brown);
+            font-size: 1.05rem;
+            white-space: nowrap;
+        }
+
         .order-form { 
             background: var(--cream-bg); 
             color: #333; 
@@ -402,10 +436,56 @@
             {% endfor %}
         </div>
 
-        <div class="order-form">
-            <div id="surcharge-notice">
-                <strong>Premium Selection Detected:</strong> You have selected the Multi-grain Sandwich Loaf. As a VIP, please Venmo the <strong>$4.00 upgrade fee</strong> to @aiarabakery to finalize this choice.
+        {% if addon_items %}
+        <div class="menu-section addon-section">
+            <h2>Holiday Specials &amp; Add-ons</h2>
+            <p class="addon-subtitle">Optional one-off treats available at full retail price (not included in your monthly VIP subscription).</p>
+            {% for item in addon_items %}
+            <div class="item">
+                {% if item.photo_url %}
+                <button type="button"
+                        class="item-thumb-btn"
+                        aria-label="View photo of {{ item['Item Name'] }}"
+                        data-photo="{{ item.photo_url }}"
+                        data-name="{{ item['Item Name'] }}"
+                        data-tasting="{{ item.tasting_notes }}"
+                        data-ingredients="{{ item['Description'] }}">
+                    <img src="{{ item.photo_url }}" alt="{{ item['Item Name'] }}" loading="lazy">
+                    <span class="thumb-zoom" aria-hidden="true">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                    </span>
+                </button>
+                {% endif %}
+                <div class="item-details">
+                    <strong class="item-name">{{ item['Item Name'] }}</strong>
+                    {% if item.tasting_notes %}
+                    <p class="tasting-notes">{{ item.tasting_notes }}</p>
+                    {% endif %}
+                    {% if item['Description'] %}
+                    <small class="ingredients-line">{% if item.tasting_notes %}<span class="ingredients-label">Ingredients:</span> {% endif %}{{ item['Description'] }}</small>
+                    {% endif %}
+                    <span class="addon-tag">Holiday Add-on &bull; Not Included in Subscription</span>
+                </div>
+                <div class="item-qty-wrap addon-actions">
+                    <span class="addon-price">${{ item['Price'] }}</span>
+                    {% if item['Remaining']|int > 0 %}
+                    <select class="qty-select addon-select" data-name="{{ item['Item Name'] }}" data-price="{{ item['Price'] }}" data-addon="1" aria-label="Quantity for {{ item['Item Name'] }}">
+                        <option value="0">0</option>
+                        {% for i in range(1, 6) %}
+                            {% if i <= item['Remaining']|int %}<option value="{{ i }}">{{ i }}</option>{% endif %}
+                        {% endfor %}
+                    </select>
+                    {% else %}
+                    <small style="color: #888; font-weight: bold; text-transform: uppercase;">Sold Out</small>
+                    {% endif %}
+                </div>
             </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        <div class="order-form">
+            <div id="surcharge-notice"></div>
 
             <form action="/vip-submit" method="POST" id="vipForm">
                 <div style="display:none;" aria-hidden="true"><input type="text" name="website_url" tabindex="-1"></div>
@@ -447,7 +527,7 @@
                 <label for="notes">Notes</label>
                 <textarea name="notes" id="notes" rows="2" placeholder="Vacation holds, etc."></textarea>
                 
-                <button type="submit" id="submitBtn">Lock in my Loaf</button>
+                <button type="submit" id="submitBtn">Lock in my Order</button>
             </form>
         </div>
     </div>
@@ -510,16 +590,40 @@
         const qtySelects = document.querySelectorAll('.qty-select');
         const notice = document.getElementById('surcharge-notice');
 
-        qtySelects.forEach(select => {
-            select.addEventListener('change', () => {
-                let showNotice = false;
-                qtySelects.forEach(s => {
-                    if (s.getAttribute('data-name').includes('Multi-grain') && parseInt(s.value) > 0) {
-                        showNotice = true;
-                    }
-                });
-                notice.style.display = showNotice ? 'block' : 'none';
+        function computeExtraDue() {
+            let upgradeTotal = 0;
+            let addonTotal = 0;
+            qtySelects.forEach(s => {
+                const qty = parseInt(s.value) || 0;
+                if (qty <= 0) return;
+                if (s.getAttribute('data-addon') === '1') {
+                    const price = parseFloat(s.getAttribute('data-price')) || 0;
+                    addonTotal += qty * price;
+                } else if ((s.getAttribute('data-name') || '').includes('Multi-grain')) {
+                    upgradeTotal += qty * 4;
+                }
             });
+            return { upgradeTotal, addonTotal, totalDue: upgradeTotal + addonTotal };
+        }
+
+        function updateExtraNotice() {
+            const { upgradeTotal, addonTotal, totalDue } = computeExtraDue();
+            if (totalDue <= 0) {
+                notice.style.display = 'none';
+                notice.innerHTML = '';
+                return;
+            }
+            const parts = [];
+            if (upgradeTotal > 0) parts.push('<strong>$' + upgradeTotal.toFixed(2) + '</strong> Multi-grain upgrade');
+            if (addonTotal > 0) parts.push('<strong>$' + addonTotal.toFixed(2) + '</strong> Holiday Add-on (full price, not included in subscription)');
+            notice.innerHTML =
+                '<strong>Additional Payment Due: $' + totalDue.toFixed(2) + '</strong><br>' +
+                parts.join(' + ') + '. Please Venmo <strong>$' + totalDue.toFixed(2) + '</strong> to <strong>@aiarabakery</strong> (or Zelle <strong>breadbygreg@gmail.com</strong>).';
+            notice.style.display = 'block';
+        }
+
+        qtySelects.forEach(select => {
+            select.addEventListener('change', updateExtraNotice);
         });
 
         function toggleLogistics() {
@@ -533,16 +637,17 @@
 
         document.getElementById('vipForm').onsubmit = function() {
             let summary = [];
-            let hasPremium = false;
             qtySelects.forEach(s => {
-                let qty = parseInt(s.value);
+                let qty = parseInt(s.value) || 0;
                 if (qty > 0) {
                     summary.push(qty + "x " + s.getAttribute('data-name'));
-                    if (s.getAttribute('data-name').includes('Multi-grain')) hasPremium = true;
                 }
             });
-            if (summary.length === 0) { alert("Please select at least one loaf!"); return false; }
-            if (hasPremium && !confirm("Premium Loaf selected. Please Venmo the $4 surcharge to @aiarabakery. Continue?")) return false;
+            if (summary.length === 0) { alert("Please select at least one item!"); return false; }
+            const { totalDue } = computeExtraDue();
+            if (totalDue > 0 && !confirm("Additional payment of $" + totalDue.toFixed(2) + " is due via Venmo (@aiarabakery) or Zelle (breadbygreg@gmail.com). Continue?")) {
+                return false;
+            }
             document.getElementById('orderSummary').value = summary.join(", ");
             document.getElementById('submitBtn').disabled = true;
             document.getElementById('submitBtn').innerText = "Processing...";

@@ -423,6 +423,125 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
         self.assertNotIn("tarinaszem@gmail.com", data["reminded"])
         self.assertIn("dsample@washingtonwaldorf.org", data["reminded"])
 
+    def test_vip_holiday_addon_pricing_portal_and_email(self):
+        menu = [
+            {
+                "Item Name": "Country Bread - Large",
+                "Description": "Wheat, Water, Salt",
+                "Price": "11",
+                "Status": "Active",
+                "VIP": "Yes",
+                "Remaining": "5",
+                "Tasting Notes": "Crisp crust.",
+                "Photo": "country-bread.jpg",
+            },
+            {
+                "Item Name": "Multi-grain Sandwich Loaf",
+                "Description": "Seeds, Wheat",
+                "Price": "15",
+                "Status": "Active",
+                "VIP": "Yes",
+                "Remaining": "5",
+                "Tasting Notes": "Nutty crunch.",
+                "Photo": "",
+            },
+            {
+                "Item Name": "100% Whole Rye Chocolate Chip Cookies - 6 ct.",
+                "Description": "Dark Chocolate, Whole Rye Flour, Butter",
+                "Price": "25",
+                "Status": "Active",
+                "VIP": "Add-on",
+                "Remaining": "5",
+                "Tasting Notes": "Delicate buttery thin crisp.",
+                "Photo": "",
+            },
+        ]
+
+        # 1. Pricing cases
+        p_loaf_only = self.app_mod.calculate_vip_order_pricing("1x Country Bread - Large", menu)
+        self.assertEqual(p_loaf_only["total_due"], 0.0)
+        self.assertEqual(p_loaf_only["order_total_label"], "VIP Prepaid")
+        self.assertEqual(p_loaf_only["payment_status"], "Paid")
+
+        p_combo = self.app_mod.calculate_vip_order_pricing(
+            "1x Country Bread - Large, 1x 100% Whole Rye Chocolate Chip Cookies - 6 ct.", menu
+        )
+        self.assertEqual(p_combo["addon_total"], 25.0)
+        self.assertEqual(p_combo["upgrade_fee"], 0.0)
+        self.assertEqual(p_combo["total_due"], 25.0)
+        self.assertEqual(p_combo["order_total_label"], "VIP + $25.00")
+        self.assertEqual(p_combo["payment_status"], "Paid (Pending $25.00)")
+        self.assertEqual(p_combo["subscription_summary"], "1x Country Bread - Large")
+
+        p_mg_combo = self.app_mod.calculate_vip_order_pricing(
+            "1x Multi-grain Sandwich Loaf, 1x 100% Whole Rye Chocolate Chip Cookies - 6 ct.", menu
+        )
+        self.assertEqual(p_mg_combo["total_due"], 29.0)
+        self.assertEqual(p_mg_combo["order_total_label"], "VIP + $29.00")
+        self.assertEqual(p_mg_combo["payment_status"], "Paid (Pending $29.00)")
+
+        p_addon_only = self.app_mod.calculate_vip_order_pricing(
+            "1x 100% Whole Rye Chocolate Chip Cookies - 6 ct.", menu
+        )
+        self.assertFalse(p_addon_only["has_subscription_loaf"])
+        self.assertEqual(p_addon_only["total_due"], 25.0)
+        self.assertEqual(p_addon_only["order_total_label"], "$25.00")
+        self.assertEqual(p_addon_only["payment_status"], "Pending")
+
+        # 2. VIP Portal HTML renders Holiday Specials & Add-ons section
+        fake_settings = [
+            {"Setting Name": "Next Bake Date", "Value": "12/17/2026"},
+            {"Setting Name": "Store Status", "Value": "Open"},
+            {"Setting Name": "Pickup Windows", "Value": "By appointment"},
+            {"Setting Name": "DC Pickup Windows", "Value": "Friday 12/18"},
+            {"Setting Name": "WWS (Pickup) Info", "Value": "Friday 12/18 at Pickup"},
+            {"Setting Name": "8001 Woodmont (Front desk delivery)", "Value": "Friday 12/18 at 4:00 PM"},
+        ]
+        orders_ws = FakeWorksheet([])
+        vip_ws = FakeWorksheet([{"Name": "Drew", "Email": "dsample@washingtonwaldorf.org", "Size": "Large"}])
+        fake_sheet = FakeSheet({
+            "Menu": FakeWorksheet(menu),
+            "Settings": FakeWorksheet(fake_settings),
+            "Orders": orders_ws,
+            "Bread Subscriptions": vip_ws,
+        })
+
+        with patch.object(self.app_mod, "get_sheet", return_value=fake_sheet):
+            vip_page = self.client.get("/vip")
+        self.assertEqual(vip_page.status_code, 200)
+        vip_body = vip_page.get_data(as_text=True)
+        self.assertIn("Holiday Specials &amp; Add-ons", vip_body)
+        self.assertIn("100% Whole Rye Chocolate Chip Cookies - 6 ct.", vip_body)
+        self.assertIn("$25", vip_body)
+
+        # 3. /vip-submit records ONLY the loaf in Last Loaf and charges full $25 for cookies
+        recorded_loaves = []
+        sent_vip_emails = []
+        with patch.object(self.app_mod, "get_sheet", return_value=fake_sheet), \
+             patch.object(self.app_mod.vip_auto_order, "record_vip_last_order", side_effect=lambda *a: recorded_loaves.append(a)), \
+             patch.object(self.app_mod, "send_vip_email", side_effect=lambda *a, **kw: sent_vip_emails.append((a, kw))):
+            post_resp = self.client.post("/vip-submit", data={
+                "name": "Drew Sample",
+                "contact": "dsample@washingtonwaldorf.org",
+                "order_summary": "1x Country Bread - Large, 1x 100% Whole Rye Chocolate Chip Cookies - 6 ct.",
+                "logistics": "WWS (Pickup)",
+                "wws_pickup_window": "Friday 12/18 at Pickup",
+                "notes": "",
+            })
+        self.assertEqual(post_resp.status_code, 302)
+        self.assertEqual(orders_ws.appended_rows[0][8], "VIP + $25.00")
+        self.assertEqual(orders_ws.appended_rows[0][9], "Paid (Pending $25.00)")
+        self.assertEqual(recorded_loaves[0][2], "1x Country Bread - Large")
+        self.assertEqual(sent_vip_emails[0][1]["addon_total"], 25.0)
+        self.assertEqual(sent_vip_emails[0][1]["total_due"], 25.0)
+
+        # 4. Weekly VIP email renders Add-on under separate section with full price
+        bake_dt = wa.parse_bake_date("12/17/2026")
+        deadline_dt = wa.parse_bake_date("12/15/2026")
+        email_html = wa.render_vip_email_html(bake_dt, deadline_dt, menu, {"WWS (Pickup) Info": "Friday 12/18"})
+        self.assertIn("Holiday Specials &amp; Add-ons (Not Included in Subscription)", email_html)
+        self.assertIn("$25.00 Add-on", email_html)
+
 
 if __name__ == "__main__":
     unittest.main()

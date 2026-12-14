@@ -454,3 +454,31 @@ test('Paused and Pending Bread Subscriptions rows skip $30 VIP dues and behave a
     assert.match(item.match.note, /No open\/unpaid order matching/i);
   }
 });
+
+test('matches Paid (Pending $25.00) VIP Holiday Add-on balance automatically', () => {
+  const ordersSheet = new FakeSheet('Orders', [
+    ['Time Stamp', 'Name', 'Contact', 'Order Summary', 'Logistics Choice', 'Details', 'Subscription', 'Notes', 'Order Total', 'Payment Status'],
+    ['12/14/2026 10:00:00', 'Drew Sample', 'dsample@washingtonwaldorf.org', '1x Country Bread - Large, 1x 100% Whole Rye Chocolate Chip Cookies - 6 ct. (Large)', 'WWS (Pickup)', 'Friday 12/18', 'Yes (VIP)', '', 'VIP + $25.00', 'Paid (Pending $25.00)'],
+  ]);
+  const vipSheet = new FakeSheet('Bread Subscriptions', [
+    ['Name', 'Email', 'Status', 'Last Date Paid'],
+    ['Drew Sample', 'dsample@washingtonwaldorf.org', 'Active', '12/01/2026'],
+  ]);
+  const messages = [
+    {
+      id: 'cookie-vip-1',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Drew Sample paid you $25.00',
+      date: new Date('2026-12-14T16:00:00Z'),
+      body: 'Drew Sample paid You\nRye cookies\nTransfer Date and Amount: + $25.00',
+    },
+  ];
+
+  const ss = new FakeSpreadsheet([ordersSheet, vipSheet]);
+  const env = loadWatcherSandbox({ messages, spreadsheet: ss });
+  const res = env.api.watchPaymentEmails();
+
+  assert.equal(res.matched.length, 1);
+  assert.equal(res.needsReview.length, 0);
+  assert.equal(ordersSheet.rows[1][9], 'Paid');
+});
