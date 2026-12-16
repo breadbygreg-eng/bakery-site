@@ -197,13 +197,39 @@ def ensure_columns(ws, column_names):
     return header_map
 
 
+def normalize_single_vip_loaf(summary):
+    """
+    Normalize a VIP order summary down to a single subscription loaf (`1x <Loaf Name>`):
+    - Strips trailing '([SIZE UNKNOWN])' artifacts.
+    - Excludes non-subscription seasonal add-ons (e.g., holiday cookies).
+    - Keeps only the first bread loaf and caps quantity at 1x (so ordering 2x one week
+      never causes 2x to be auto-ordered in future weeks).
+    """
+    cleaned = clean_loaf_summary(summary)
+    if not cleaned:
+        return ""
+    if re.search(r"(?:^|,\s*)\d+\s*x\s+", cleaned, re.IGNORECASE):
+        parts = [p.strip() for p in re.split(r",\s*(?=\d+\s*x\s+)", cleaned, flags=re.IGNORECASE) if p.strip()]
+    else:
+        parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+
+    loaf_parts = [p for p in parts if "cookie" not in p.lower()]
+    if not loaf_parts:
+        return ""
+
+    first = loaf_parts[0]
+    m = re.match(r"^\d+\s*x\s+(.+)$", first, re.IGNORECASE)
+    loaf_name = m.group(1).strip() if m else first
+    return f"1x {loaf_name}" if loaf_name else ""
+
+
 def record_vip_last_order(sheet, email, loaf_summary, logistics_choice):
     """
     Update `Last Loaf` and `Last Delivery` on `Bread Subscriptions` for `email`.
     Called immediately when a VIP submits an order via /vip-submit.
     """
     target_email = (email or "").strip().lower()
-    clean_loaf = clean_loaf_summary(loaf_summary)
+    clean_loaf = normalize_single_vip_loaf(loaf_summary)
     clean_delivery = (logistics_choice or "").strip()
     if not target_email or not clean_loaf:
         return False
@@ -532,8 +558,12 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
         if status != "active" or not email:
             continue
 
-        # Backfill/refresh Last Loaf & Last Delivery from Orders if missing
-        last_loaf = clean_loaf_summary(sub.get(COL_LAST_LOAF, ""))
+        # Backfill/refresh Last Loaf & Last Delivery from Orders if missing (always capped to 1x single loaf!)
+        raw_last_loaf = str(sub.get(COL_LAST_LOAF, "")).strip()
+        last_loaf = normalize_single_vip_loaf(raw_last_loaf)
+        if last_loaf and raw_last_loaf and last_loaf != raw_last_loaf:
+            if not dry_run and COL_LAST_LOAF in header_map:
+                subs_ws.update_cell(row_idx, header_map[COL_LAST_LOAF], last_loaf)
         last_delivery = str(sub.get(COL_LAST_DELIVERY, "")).strip()
         latest_order = None
 
@@ -541,8 +571,8 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
             latest_order = find_latest_order_for_email(normalized_orders, email)
             if latest_order:
                 if not last_loaf and latest_order["loaf"]:
-                    last_loaf = latest_order["loaf"]
-                    if not dry_run and COL_LAST_LOAF in header_map:
+                    last_loaf = normalize_single_vip_loaf(latest_order["loaf"])
+                    if last_loaf and not dry_run and COL_LAST_LOAF in header_map:
                         subs_ws.update_cell(row_idx, header_map[COL_LAST_LOAF], last_loaf)
                 if not last_delivery and latest_order["logistics"]:
                     last_delivery = latest_order["logistics"]

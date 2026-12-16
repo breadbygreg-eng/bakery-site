@@ -126,6 +126,41 @@ class TestVipAutoOrder(unittest.TestCase):
         self.assertEqual(subs_ws.records[0]["Last Loaf"], "1x Country Bread - Large")
         self.assertEqual(subs_ws.records[0]["Last Delivery"], "WWS (Pickup)")
 
+    def test_caps_multi_loaf_and_cookie_orders_to_single_1x_loaf(self):
+        # Directly test normalization helper on multi-loaf & cookie combos
+        self.assertEqual(vao.normalize_single_vip_loaf("2x Farmers Bread"), "1x Farmers Bread")
+        self.assertEqual(
+            vao.normalize_single_vip_loaf("2x 100% Whole Wheat - Large, 1x Country Bread - Large"),
+            "1x 100% Whole Wheat - Large",
+        )
+        self.assertEqual(
+            vao.normalize_single_vip_loaf("1x 100% Whole Wheat - Large, 1x 100% Whole Rye Chocolate Chip Cookies - 6 ct."),
+            "1x 100% Whole Wheat - Large",
+        )
+        self.assertEqual(
+            vao.normalize_single_vip_loaf("1x 100% Whole Rye Chocolate Chip Cookies - 6 ct."),
+            "",
+        )
+
+        # Even if Bread Subscriptions already has "2x Farmers Bread" stored, auto-order MUST cap it to "1x Farmers Bread"
+        sheet = self._make_base_sheet(
+            extra_settings=[{"Setting Name": "VIP Auto-Order Mode", "Value": "Auto"}],
+            subs=[
+                {"Name": "Drew Sample", "Email": "dsample@washingtonwaldorf.org", "Status": "Active", "Last Loaf": "2x Farmers Bread", "Last Delivery": "WWS (Pickup)"},
+            ],
+        )
+        vip_emails = []
+        now = datetime(2026, 12, 8, 21, 5, tzinfo=NY)
+        with patch.object(wa, "send_transactional_email"):
+            res = vao.run_vip_auto_order(sheet, lambda s, r, n=None, **k: vip_emails.append(k), now_ny=now)
+
+        self.assertEqual(res["action"], "auto_ordered")
+        self.assertEqual(res["auto_ordered"][0]["loaf"], "1x Farmers Bread")
+        self.assertEqual(vip_emails[0]["order_summary"], "1x Farmers Bread")
+        self.assertEqual(sheet.worksheet("Orders").appended_rows[0][3], "1x Farmers Bread")
+        # Also self-healed Bread Subscriptions cell from "2x Farmers Bread" -> "1x Farmers Bread"
+        self.assertEqual(sheet.worksheet("Bread Subscriptions").records[0]["Last Loaf"], "1x Farmers Bread")
+
     def test_defaults_to_review_only_mode_emails_only_greg_and_never_orders(self):
         # Default (no VIP Auto-Order Mode row in Settings) -> Review Only!
         sheet = self._make_base_sheet(
