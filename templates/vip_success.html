@@ -130,7 +130,7 @@
         {% else %}
         <div class="details">
             <h3>You're all set!</h3>
-            <p>As a weekly subscriber, your loaf is <strong>VIP Prepaid</strong> &mdash; no additional payment is due. We will have your order ready for you at your selected pickup time.</p>
+            <p>As a weekly subscriber, your loaf is <strong>VIP Prepaid</strong> &mdash; no additional payment is due. {% if is_delivery is defined and is_delivery %}We'll deliver your order to the address listed above!{% else %}We will have your order ready for you at your selected pickup time.{% endif %}</p>
         </div>
         {% endif %}
 

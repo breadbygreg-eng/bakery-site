@@ -31,6 +31,16 @@ DEFAULT_DELIVERY_NOTE = (
     "Delivery is available within 10 miles of Washington Waldorf School or Clarksburg, MD "
     "— either way it is a flat $5.00 added to your order."
 )
+DEFAULT_VIP_DELIVERY_NOTE = (
+    "Delivery is available within 10 miles of Washington Waldorf School or Clarksburg, MD "
+    "— included free for VIP subscribers."
+)
+
+
+def format_vip_delivery_label(option_label):
+    """Strip any '(+$5)' / '($5.00)' fee suffix from a delivery option label for the VIP portal."""
+    cleaned = re.sub(r"\s*\(\s*\+?\s*\$[\d.,]+\s*\)", "", str(option_label or "")).strip()
+    return cleaned or "Delivery"
 
 
 def _parse_delivery_expiry(expires_raw):
@@ -53,7 +63,7 @@ def get_delivery_config(settings=None, now_ny=None):
     - Delivery Enabled: 'Yes' (active subject to Delivery Expires) or 'No'/'Off' (dormant)
     - Delivery Expires: inclusive end date in ET (e.g. '12/21/2026'); leave blank or 'Always' when Enabled='Yes' for full-time delivery
     - Delivery Option Label: dropdown text (default: 'Delivery - Wednesday 12/23 (+$5)')
-    - Delivery Fee: flat fee in dollars (default: 5.00)
+    - Delivery Fee: flat fee in dollars for regular orders (default: 5.00; VIP portal delivery is $0)
     - Delivery Note: eligibility note shown above the Delivery Address input
     """
     cfg = settings or {}
@@ -63,6 +73,13 @@ def get_delivery_config(settings=None, now_ny=None):
     expires_raw = str(cfg.get("Delivery Expires", "")).strip()
     option_label = str(cfg.get("Delivery Option Label", "")).strip() or SPECIAL_DELIVERY_OPTION
     note = str(cfg.get("Delivery Note", "")).strip() or DEFAULT_DELIVERY_NOTE
+    vip_note_custom = str(cfg.get("VIP Delivery Note", "")).strip()
+    if vip_note_custom:
+        vip_note = vip_note_custom
+    elif cfg.get("Delivery Note") and "$" not in str(cfg.get("Delivery Note")):
+        vip_note = str(cfg.get("Delivery Note")).strip()
+    else:
+        vip_note = DEFAULT_VIP_DELIVERY_NOTE
 
     fee_raw = cfg.get("Delivery Fee", "")
     if str(fee_raw).strip() != "":
@@ -93,19 +110,24 @@ def get_delivery_config(settings=None, now_ny=None):
     return {
         "available": available,
         "option_label": option_label,
+        "vip_option_label": format_vip_delivery_label(option_label),
         "fee": fee,
         "note": note,
+        "vip_note": vip_note,
         "expires_raw": expires_raw,
     }
 
 
 def is_special_delivery(logistics_choice, settings=None):
-    """Return True when the customer selected the configurable paid delivery option."""
+    """Return True when the customer selected the configurable delivery option."""
     clean = (logistics_choice or "").strip()
     if not clean:
         return False
     configured_label = str((settings or {}).get("Delivery Option Label", "")).strip()
-    if clean == SPECIAL_DELIVERY_OPTION or (configured_label and clean == configured_label):
+    vip_configured_label = format_vip_delivery_label(configured_label) if configured_label else ""
+    if clean in (SPECIAL_DELIVERY_OPTION, format_vip_delivery_label(SPECIAL_DELIVERY_OPTION)):
+        return True
+    if configured_label and clean in (configured_label, vip_configured_label):
         return True
     return bool(re.match(r"^(?:local\s+)?delivery\b", clean, re.IGNORECASE))
 
@@ -122,14 +144,19 @@ def get_delivery_fee(logistics_choice, settings=None):
     return get_delivery_config(settings=settings)["fee"]
 
 
-def apply_special_delivery_context(settings, now_ny=None):
+def apply_special_delivery_context(settings, now_ny=None, is_vip=False):
     """Attach configurable delivery flags to template context only while active (dormant otherwise)."""
     cfg = get_delivery_config(settings=settings, now_ny=now_ny)
     active = is_special_delivery_available(now_ny=now_ny, settings=settings)
     settings['show_special_delivery'] = active
-    settings['special_delivery_option'] = cfg['option_label'] if active else ''
-    settings['special_delivery_fee'] = cfg['fee'] if active else 0.0
-    settings['special_delivery_note'] = cfg['note'] if active else ''
+    if is_vip:
+        settings['special_delivery_option'] = cfg['vip_option_label'] if active else ''
+        settings['special_delivery_fee'] = 0.0
+        settings['special_delivery_note'] = cfg['vip_note'] if active else ''
+    else:
+        settings['special_delivery_option'] = cfg['option_label'] if active else ''
+        settings['special_delivery_fee'] = cfg['fee'] if active else 0.0
+        settings['special_delivery_note'] = cfg['note'] if active else ''
     return settings
 
 
@@ -1035,9 +1062,14 @@ def send_vip_email(
 
     if has_subscription_loaf and due_amt == 0:
         status_cell_html = '<td style="padding:12px 0 0 0;text-align:right;font-weight:bold;color:#166534;">VIP Prepaid</td>'
-        upgrade_notice = """
+        handoff_sentence = (
+            "We'll deliver your order to the address listed above!"
+            if is_special_delivery(logistics)
+            else "We'll see you at pickup!"
+        )
+        upgrade_notice = f"""
             <div style="background:#fdfaf5;padding:15px;border-left:4px solid #d4a373;margin:20px 0;">
-                <p style="margin:0;"><strong>Status:</strong> Your loaf is covered by your monthly VIP subscription &mdash; no additional payment is due. We'll see you at pickup!</p>
+                <p style="margin:0;"><strong>Status:</strong> Your loaf is covered by your monthly VIP subscription &mdash; no additional payment is due. {handoff_sentence}</p>
             </div>
         """
     elif addon_amt > 0 or extra_loaf_amt > 0 or delivery_amt > 0:
@@ -1359,7 +1391,7 @@ def vip():
         bake_dt, _, _ = get_bake_settings()
         now_ny = datetime.now(ZoneInfo('America/New_York'))
         settings['Next Bake Date'] = f"{bake_dt.strftime('%B')} {bake_dt.day}"
-        apply_special_delivery_context(settings, now_ny)
+        apply_special_delivery_context(settings, now_ny, is_vip=True)
         for key, set_key in [('window_list', 'Pickup Windows'), ('dc_window_list', 'DC Pickup Windows'), 
                              ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
             if settings.get(set_key): settings[key] = [w.strip() for w in settings[set_key].split(',')]
@@ -1376,7 +1408,7 @@ def vip_submit():
         timestamp, sheet = datetime.now(ZoneInfo('America/New_York')), get_sheet()
         settings = get_settings_dict(sheet)
         delivery_selected = is_special_delivery(logistics_choice, settings)
-        delivery_fee = get_delivery_fee(logistics_choice, settings)
+        delivery_fee = 0.0  # Delivery is complimentary on the VIP portal
         field_key = 'delivery_address' if delivery_selected else LOGISTICS_MAP.get(logistics_choice)
         logistics_details = (request.form.get(field_key, 'N/A') if field_key else 'N/A').strip()
         if delivery_selected and not logistics_details:
@@ -1592,7 +1624,7 @@ def vip_success():
         request.args.get('upgrade_fee', '4.00' if has_premium else '0')
     )
     delivery_fee_float = _parse_float_price(
-        request.args.get('delivery_fee', f"{get_delivery_fee(logistics):.2f}")
+        request.args.get('delivery_fee', '0.00')
     )
     is_delivery = is_special_delivery(logistics)
     total_due_arg = request.args.get('total_due')

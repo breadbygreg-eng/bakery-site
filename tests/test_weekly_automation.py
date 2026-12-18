@@ -790,15 +790,20 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
             "Settings": FakeWorksheet(fake_settings),
         })
 
-        # 2. Dropdown renders option + 10-mile note while active, and hides both after expiration
+        # 2. Dropdown renders option + 10-mile note while active (with +$5 on regular, no +$5 on VIP), and hides both after expiration
+        vip_delivery_opt = self.app_mod.format_vip_delivery_label(delivery_opt)
+        self.assertEqual(vip_delivery_opt, "Delivery - Wednesday 12/23")
         with patch.object(self.app_mod, "get_sheet", return_value=base_sheet), \
              patch.object(self.app_mod, "is_special_delivery_available", return_value=True):
             home_active = self.client.get("/").get_data(as_text=True)
             vip_active = self.client.get("/vip").get_data(as_text=True)
-        for html_body in (home_active, vip_active):
-            self.assertIn(delivery_opt, html_body)
-            self.assertIn("10 miles of Washington Waldorf School or Clarksburg, MD", html_body)
-            self.assertIn('name="delivery_address"', html_body)
+        self.assertIn(delivery_opt, home_active)
+        self.assertIn("10 miles of Washington Waldorf School or Clarksburg, MD", home_active)
+        self.assertIn('name="delivery_address"', home_active)
+        self.assertIn(vip_delivery_opt, vip_active)
+        self.assertNotIn("(+$5)", vip_active)
+        self.assertIn("included free for VIP subscribers", vip_active)
+        self.assertIn('name="delivery_address"', vip_active)
 
         with patch.object(self.app_mod, "get_sheet", return_value=base_sheet), \
              patch.object(self.app_mod, "is_special_delivery_available", return_value=False):
@@ -806,6 +811,7 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
             vip_expired = self.client.get("/vip").get_data(as_text=True)
         for html_body in (home_expired, vip_expired):
             self.assertNotIn(delivery_opt, html_body)
+            self.assertNotIn(vip_delivery_opt, html_body)
             self.assertNotIn('name="delivery_address"', html_body)
 
         # 3. Regular checkout with 12/23 delivery: adds $5 server-side (even if client total tampered), stores address, renders receipt & email
@@ -856,7 +862,7 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
         self.assertIn("Delivery Address:", reg_emails[0])
         self.assertIn("123 Maple Ln, Clarksburg, MD 20871", reg_emails[0])
 
-        # 4. VIP checkout with 12/23 delivery: adds $5 to VIP order (and $9 with Multi-grain), preserves standing Last Delivery
+        # 4. VIP checkout with delivery: complimentary ($0 delivery fee), still captures address & preserves standing Last Delivery
         vip_orders_ws = FakeWorksheet([])
         vip_subs_ws = FakeWorksheet([{"Name": "Drew Sample", "Email": "dsample@washingtonwaldorf.org", "Size": "Large"}])
         vip_sheet = FakeSheet({
@@ -874,7 +880,7 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
                 "name": "Drew Sample",
                 "contact": "dsample@washingtonwaldorf.org",
                 "order_summary": "1x Country Bread - Large",
-                "logistics": delivery_opt,
+                "logistics": vip_delivery_opt,
                 "delivery_address": "4800 Sangamore Rd, Bethesda, MD 20816",
                 "notes": "",
             }, follow_redirects=True)
@@ -882,28 +888,29 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
                 "name": "Drew Sample",
                 "contact": "dsample@washingtonwaldorf.org",
                 "order_summary": "1x Multi-grain Sandwich Loaf",
-                "logistics": delivery_opt,
+                "logistics": vip_delivery_opt,
                 "delivery_address": "4800 Sangamore Rd, Bethesda, MD 20816",
                 "notes": "",
             }, follow_redirects=True)
         self.assertEqual(vip_resp.status_code, 200)
-        self.assertEqual(vip_orders_ws.appended_rows[0][4], delivery_opt)
+        self.assertEqual(vip_orders_ws.appended_rows[0][4], vip_delivery_opt)
         self.assertEqual(vip_orders_ws.appended_rows[0][5], "4800 Sangamore Rd, Bethesda, MD 20816")
-        self.assertEqual(vip_orders_ws.appended_rows[0][8], "VIP + $5.00")
-        self.assertEqual(vip_orders_ws.appended_rows[0][9], "Paid (Pending $5.00)")
+        self.assertEqual(vip_orders_ws.appended_rows[0][8], "VIP Prepaid")
+        self.assertEqual(vip_orders_ws.appended_rows[0][9], "Paid")
         # Standing Last Delivery must NOT be overwritten with one-off delivery
         self.assertEqual(recorded_last[0], ("dsample@washingtonwaldorf.org", "1x Country Bread - Large", ""))
         vip_html = vip_resp.get_data(as_text=True)
-        self.assertIn("Payment Due Now: $5.00", vip_html)
-        self.assertIn("Delivery fee", vip_html)
+        self.assertIn("VIP Prepaid", vip_html)
+        self.assertNotIn("Delivery Fee", vip_html)
         self.assertIn("4800 Sangamore Rd, Bethesda, MD 20816", vip_html)
-        self.assertIn("Payment Due Now: $5.00", vip_emails[0])
+        self.assertIn("deliver your order to the address listed above", vip_html)
+        self.assertIn("VIP Prepaid", vip_emails[0])
         self.assertIn("Delivery Address:", vip_emails[0])
 
-        # Multi-grain VIP + Delivery = $4 + $5 = $9.00
+        # Multi-grain VIP + Free Delivery = $4.00 upgrade only (no +$5 delivery fee)
         self.assertEqual(vip_mg_resp.status_code, 200)
-        self.assertEqual(vip_orders_ws.appended_rows[1][8], "VIP + $9.00")
-        self.assertEqual(vip_orders_ws.appended_rows[1][9], "Paid (Pending $9.00)")
+        self.assertEqual(vip_orders_ws.appended_rows[1][8], "VIP + $4.00")
+        self.assertEqual(vip_orders_ws.appended_rows[1][9], "Paid (Pending $4)")
 
         # 5. Settings-driven reuse: dormant after expiry, instant kill switch, future snow-day reuse, and full-time mode
         future_dt = datetime(2027, 2, 16, 12, 0, tzinfo=ny)
