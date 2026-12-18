@@ -505,6 +505,14 @@
                         <select name="woodmont_window">{% for w in details['woodmont_window_list'] %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
                     </div>
 
+                    <div style="margin: 15px 0 15px 0;">
+                        <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px;">
+                            <label for="giftCardCode" style="margin:0;">Gift Certificate Code <span style="font-weight:normal; color:#777;">(optional)</span></label>
+                            <a href="/gift-card" target="_blank" style="font-size:0.8rem; color: var(--primary-brown); text-decoration:underline;">Check balance</a>
+                        </div>
+                        <input type="text" id="giftCardCode" name="gift_card_code" placeholder="e.g. AB-001" autocomplete="off" style="text-transform: uppercase; margin-bottom: 0;">
+                    </div>
+
                     <textarea name="notes" rows="2" placeholder="Notes (optional)"></textarea>
                     <button type="submit" id="submitBtn">Submit Order</button>
                 </form>

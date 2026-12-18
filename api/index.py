@@ -138,8 +138,11 @@ def _parse_float_price(value):
 
 def calculate_vip_order_pricing(order_summary, menu_items):
     """
-    Split a VIP portal order into subscription loaves vs full-price one-off add-ons.
-    - Subscription loaves: covered by VIP ($0), except Multi-grain ($4.00 upgrade per loaf).
+    Split a VIP portal order into:
+    - 1 included subscription loaf per bake ($0, or +$4.00 upgrade if Multi-grain).
+      When multiple loaves are selected, the VIP credit is applied to the single loaf
+      giving the customer the highest savings (retail_price - upgrade_fee).
+    - Additional loaves beyond the 1 included loaf: charged at full retail price.
     - Add-on items (Menu VIP='Add-on'): charged at full retail price with NO VIP discount.
     """
     menu_by_name = {
@@ -148,25 +151,79 @@ def calculate_vip_order_pricing(order_summary, menu_items):
         if m.get("Item Name")
     }
     parsed_items = parse_order_items(order_summary)
-    subscription_items = []
+    loaf_units = []
     addon_items = []
     addon_total = 0.0
-    upgrade_fee = 0.0
 
     for item in parsed_items:
         qty = int(item["qty"]) if str(item.get("qty", "")).isdigit() else 1
         menu_row = menu_by_name.get(item["name"].strip().lower())
+        unit_price = _parse_float_price(menu_row.get("Price", 0)) if menu_row else 0.0
         if menu_row and is_vip_addon_item(menu_row):
-            unit_price = _parse_float_price(menu_row.get("Price", 0))
             line_total = round(unit_price * qty, 2)
             addon_total = round(addon_total + line_total, 2)
             addon_items.append({**item, "unit_price": unit_price, "line_total": line_total})
         else:
-            subscription_items.append(item)
-            if has_multigrain_upgrade(item["name"]):
-                upgrade_fee = round(upgrade_fee + (4.00 * qty), 2)
+            is_mg = has_multigrain_upgrade(item["name"])
+            for _ in range(max(1, qty)):
+                loaf_units.append({
+                    "name": item["name"],
+                    "unit_price": unit_price,
+                    "is_multigrain": is_mg,
+                    "savings": round(unit_price - (4.00 if is_mg else 0.0), 2),
+                })
 
-    total_due = round(addon_total + upgrade_fee, 2)
+    subscription_items = []
+    extra_loaf_items = []
+    extra_loaf_total = 0.0
+    upgrade_fee = 0.0
+
+    if loaf_units:
+        # Apply the 1 included VIP loaf credit to the loaf unit with highest customer savings
+        best_idx = 0
+        for idx in range(1, len(loaf_units)):
+            if loaf_units[idx]["savings"] > loaf_units[best_idx]["savings"]:
+                best_idx = idx
+        included = loaf_units[best_idx]
+        subscription_items.append({
+            "qty": "1",
+            "name": included["name"],
+            "display": f"1x {included['name']}",
+        })
+        if included["is_multigrain"]:
+            upgrade_fee = 4.00
+
+        extra_grouped = {}
+        extra_order = []
+        for idx, unit in enumerate(loaf_units):
+            if idx == best_idx:
+                continue
+            key = unit["name"].strip().lower()
+            if key not in extra_grouped:
+                extra_grouped[key] = {
+                    "qty": 0,
+                    "name": unit["name"],
+                    "unit_price": unit["unit_price"],
+                    "line_total": 0.0,
+                }
+                extra_order.append(key)
+            extra_grouped[key]["qty"] += 1
+            extra_grouped[key]["line_total"] = round(
+                extra_grouped[key]["line_total"] + unit["unit_price"], 2
+            )
+            extra_loaf_total = round(extra_loaf_total + unit["unit_price"], 2)
+
+        for key in extra_order:
+            entry = extra_grouped[key]
+            extra_loaf_items.append({
+                "qty": str(entry["qty"]),
+                "name": entry["name"],
+                "display": f"{entry['qty']}x {entry['name']}",
+                "unit_price": entry["unit_price"],
+                "line_total": entry["line_total"],
+            })
+
+    total_due = round(addon_total + extra_loaf_total + upgrade_fee, 2)
     has_sub_loaf = len(subscription_items) > 0
     sub_summary = ", ".join(i["display"] for i in subscription_items)
 
@@ -175,7 +232,7 @@ def calculate_vip_order_pricing(order_summary, menu_items):
         payment_status = "Paid"
     elif has_sub_loaf and total_due > 0:
         order_total_label = f"VIP + ${total_due:.2f}"
-        if addon_total == 0 and upgrade_fee == 4.00:
+        if addon_total == 0 and extra_loaf_total == 0 and upgrade_fee == 4.00:
             payment_status = "Paid (Pending $4)"
         else:
             payment_status = f"Paid (Pending ${total_due:.2f})"
@@ -185,15 +242,210 @@ def calculate_vip_order_pricing(order_summary, menu_items):
 
     return {
         "subscription_items": subscription_items,
+        "extra_loaf_items": extra_loaf_items,
         "addon_items": addon_items,
         "has_subscription_loaf": has_sub_loaf,
         "subscription_summary": sub_summary,
+        "extra_loaf_total": extra_loaf_total,
         "addon_total": addon_total,
         "upgrade_fee": upgrade_fee,
         "total_due": total_due,
         "order_total_label": order_total_label,
         "payment_status": payment_status,
     }
+
+
+GIFT_CARDS_TAB = "Gift Cards"
+GIFT_CARD_LOG_TAB = "Gift Card Log"
+
+
+def normalize_gift_card_serial(raw_serial):
+    """Normalize inputs like 'ab-1', 'AB001', or ' ab-001 ' into 'AB-001'."""
+    cleaned = str(raw_serial or "").strip().upper()
+    if not cleaned:
+        return ""
+    m = re.match(r"^AB-?(\d+)$", cleaned)
+    if m:
+        return f"AB-{int(m.group(1)):03d}"
+    return cleaned
+
+
+def lookup_gift_card(sheet, raw_serial):
+    """Look up a physical gift certificate on the persistent 'Gift Cards' tab."""
+    serial = normalize_gift_card_serial(raw_serial)
+    if not serial:
+        return None
+    try:
+        gc_ws = sheet.worksheet(GIFT_CARDS_TAB)
+        rows = gc_ws.get_all_records()
+    except Exception:
+        return None
+
+    for idx, row in enumerate(rows, start=2):
+        row_serial = normalize_gift_card_serial(row.get("Serial ID", ""))
+        if row_serial and row_serial == serial:
+            initial_val = _parse_float_price(row.get("Initial Value", 0))
+            total_redeemed = _parse_float_price(row.get("Total Redeemed", 0))
+            rem_raw = row.get("Remaining Balance", "")
+            remaining = (
+                _parse_float_price(rem_raw)
+                if str(rem_raw).strip() != ""
+                else max(0.0, round(initial_val - total_redeemed, 2))
+            )
+            status = str(row.get("Status", "")).strip()
+            if not status:
+                override = str(row.get("Manual Override", "")).strip()
+                pay_status = str(row.get("Purchase Payment", "")).strip()
+                if override:
+                    status = override
+                elif "pending" in pay_status.lower():
+                    status = "Pending Payment"
+                elif remaining <= 0:
+                    status = "Redeemed"
+                elif total_redeemed > 0:
+                    status = "Partially Redeemed"
+                else:
+                    status = "Active"
+            return {
+                "row_number": idx,
+                "serial_id": row_serial,
+                "issue_date": str(row.get("Issue Date", "")).strip(),
+                "purchaser_name": str(row.get("Purchaser Name", "")).strip(),
+                "purchaser_contact": str(row.get("Purchaser Contact", "")).strip(),
+                "recipient_name": str(row.get("Recipient Name", "")).strip(),
+                "purchase_payment": str(row.get("Purchase Payment", "")).strip(),
+                "initial_value": round(initial_val, 2),
+                "total_redeemed": round(total_redeemed, 2),
+                "remaining_balance": round(max(0.0, remaining), 2),
+                "status": status,
+                "last_used_date": str(row.get("Last Used Date", "")).strip(),
+            }
+    return None
+
+
+def verify_gift_card_holder(card, holder_query):
+    """Verify a public balance-lookup request against Purchaser/Recipient name or contact."""
+    if not card:
+        return False
+    fields = [
+        card.get("purchaser_name", ""),
+        card.get("recipient_name", ""),
+        card.get("purchaser_contact", ""),
+    ]
+    non_empty = [f.strip().lower() for f in fields if f and f.strip()]
+    if not non_empty:
+        return True
+    q = str(holder_query or "").strip().lower()
+    if len(q) < 2:
+        return False
+    return any(q in f for f in non_empty)
+
+
+def apply_gift_card_to_order(
+    sheet,
+    raw_serial,
+    order_total_float,
+    customer_name,
+    customer_email,
+    timestamp,
+    bake_date_str="",
+):
+    """
+    Validate and redeem a gift certificate server-side for an order.
+    Never blocks the customer's order if invalid; returns structured payment fields for Orders!J:L.
+    """
+    serial = normalize_gift_card_serial(raw_serial)
+    total_amt = round(max(0.0, float(order_total_float or 0.0)), 2)
+    fallback = {
+        "ok": False,
+        "serial": serial,
+        "applied": 0.0,
+        "amount_due": total_amt,
+        "balance_after": None,
+        "payment_status": "Pending",
+        "payment_method": "Venmo/Zelle",
+        "gift_card_ref": "",
+        "error": "",
+    }
+    if not serial:
+        return fallback
+
+    card = lookup_gift_card(sheet, serial)
+    if not card:
+        fallback["error"] = f"Gift certificate {serial} was not found. Full balance is due via Venmo or Zelle."
+        return fallback
+
+    if card["status"].lower() not in ("active", "partially redeemed") or card["remaining_balance"] <= 0:
+        fallback["error"] = (
+            f"Gift certificate {serial} cannot be redeemed (Status: {card['status']}, "
+            f"Balance: ${card['remaining_balance']:.2f}). Full balance is due via Venmo or Zelle."
+        )
+        return fallback
+
+    applied = round(min(total_amt, card["remaining_balance"]), 2)
+    amount_due = round(max(0.0, total_amt - applied), 2)
+    balance_after = round(max(0.0, card["remaining_balance"] - applied), 2)
+    ts_str = timestamp.strftime("%m/%d/%Y %H:%M:%S")
+    order_ref = f"Orders!{ts_str}"
+
+    log_ws = sheet.worksheet(GIFT_CARD_LOG_TAB)
+    log_ws.append_row(
+        [
+            ts_str,
+            card["serial_id"],
+            "Redemption",
+            (customer_name or "").strip(),
+            (customer_email or "").strip().lower(),
+            applied,
+            total_amt,
+            amount_due,
+            str(bake_date_str or "").strip(),
+            order_ref,
+            balance_after,
+            "Web Checkout",
+        ],
+        value_input_option="USER_ENTERED",
+        table_range="A1:L1",
+    )
+
+    if amount_due <= 0:
+        payment_status = f"Paid (GC {card['serial_id']})"
+        payment_method = "Gift Certificate"
+    else:
+        payment_status = f"GC {card['serial_id']} -${applied:.2f} (Pending ${amount_due:.2f})"
+        payment_method = "Gift Certificate + Venmo/Zelle"
+
+    return {
+        "ok": True,
+        "serial": card["serial_id"],
+        "applied": applied,
+        "amount_due": amount_due,
+        "balance_after": balance_after,
+        "payment_status": payment_status,
+        "payment_method": payment_method,
+        "gift_card_ref": f"{card['serial_id']} (-${applied:.2f})",
+        "error": "",
+    }
+
+
+def calculate_regular_order_total(order_summary, menu_items, fallback_total="0.00"):
+    """Recompute regular checkout order total server-side from Menu prices when available."""
+    menu_by_name = {
+        str(m.get("Item Name", "")).strip().lower(): _parse_float_price(m.get("Price", 0))
+        for m in (menu_items or [])
+        if m.get("Item Name")
+    }
+    parsed = parse_order_items(order_summary)
+    if not parsed or not menu_by_name:
+        return round(_parse_float_price(fallback_total), 2)
+    computed = 0.0
+    for item in parsed:
+        key = item["name"].strip().lower()
+        if key not in menu_by_name:
+            return round(_parse_float_price(fallback_total), 2)
+        qty = int(item["qty"]) if str(item.get("qty", "")).isdigit() else 1
+        computed = round(computed + menu_by_name[key] * qty, 2)
+    return computed if computed > 0 else round(_parse_float_price(fallback_total), 2)
 
 def format_currency(value, default="0.00"):
     """Format a currency amount safely to two decimal places."""
@@ -288,14 +540,32 @@ def call_brevo_api(subject, recipient, html_content):
         print(f"Brevo Error: {e}")
         return None
 
-def send_bakery_email(recipient, name=None, total="0.00", is_late=False, order_summary="", logistics="", logistics_details="", notes=""):
+def send_bakery_email(
+    recipient,
+    name=None,
+    total="0.00",
+    is_late=False,
+    order_summary="",
+    logistics="",
+    logistics_details="",
+    notes="",
+    gc_serial="",
+    gc_applied=0.0,
+    gc_remaining=None,
+    amount_due=None,
+    gc_error="",
+):
     _, _, deadline_text = get_bake_settings()
     formatted_total = format_currency(total)
+    gc_applied_amt = round(float(gc_applied or 0.0), 2)
+    due_amt = round(float(amount_due), 2) if amount_due is not None else round(_parse_float_price(formatted_total), 2)
+    formatted_due = f"{due_amt:.2f}"
     order_items = parse_order_items(order_summary)
     receipt_rows = build_receipt_rows_html(order_items)
     pickup_details_html = build_pickup_details_html(logistics, logistics_details, notes)
     safe_name = html.escape(name.strip()) if name else ""
     safe_recipient = html.escape((recipient or "").strip())
+    safe_serial = html.escape((gc_serial or "").strip())
     unsubscribe_url = f"https://aiarabakery.com/unsubscribe?email={safe_recipient}"
 
     if is_late:
@@ -305,11 +575,66 @@ def send_bakery_email(recipient, name=None, total="0.00", is_late=False, order_s
         subject = "🍞 Aiara Bakery Order Received!"
         status_alert = "<p>We've received your order and added it to the bake list!</p>"
 
+    gc_error_html = ""
+    if gc_error:
+        gc_error_html = (
+            '<div style="background:#fffbeb;border:1px solid #f6d58e;padding:14px 16px;margin:16px 0;'
+            f'color:#92400e;border-radius:4px;font-size:0.92em;"><strong>Gift Certificate Note:</strong> {html.escape(gc_error)}</div>'
+        )
+
+    if gc_applied_amt > 0 and safe_serial:
+        rem_line = (
+            f'<tr><td style="padding:4px 0 0 0;color:#666;font-size:0.88em;">Remaining Card Balance ({safe_serial})</td>'
+            f'<td style="padding:4px 0 0 0;text-align:right;color:#166534;font-weight:bold;font-size:0.88em;">${float(gc_remaining):.2f}</td></tr>'
+            if gc_remaining is not None else ""
+        )
+        tfoot_html = f"""
+            <tr>
+                <td style="padding:10px 0 4px 0;color:#5d4037;">Order Total</td>
+                <td style="padding:10px 0 4px 0;text-align:right;color:#5d4037;">${formatted_total}</td>
+            </tr>
+            <tr>
+                <td style="padding:4px 0;color:#166534;">Gift Certificate ({safe_serial})</td>
+                <td style="padding:4px 0;text-align:right;color:#166534;font-weight:bold;">-${gc_applied_amt:.2f}</td>
+            </tr>
+            <tr>
+                <td style="padding:10px 0 0 0;border-top:1px solid #e6d5c3;font-weight:bold;color:#5d4037;">Balance Due</td>
+                <td style="padding:10px 0 0 0;border-top:1px solid #e6d5c3;text-align:right;font-weight:bold;font-size:1.1em;color:#5d4037;">${formatted_due}</td>
+            </tr>
+            {rem_line}
+        """
+    else:
+        tfoot_html = f"""
+            <tr>
+                <td style="padding:12px 0 0 0;font-weight:bold;color:#5d4037;">Total Due</td>
+                <td style="padding:12px 0 0 0;text-align:right;font-weight:bold;font-size:1.1em;color:#5d4037;">${formatted_due}</td>
+            </tr>
+        """
+
+    if gc_applied_amt > 0 and due_amt <= 0:
+        rem_text = f" Remaining balance on <strong>{safe_serial}</strong>: <strong>${float(gc_remaining):.2f}</strong>." if gc_remaining is not None else ""
+        payment_section_html = f"""
+            <div style="background:#f0fdf4;padding:20px;border:1px solid #bbf7d0;border-left:4px solid #166534;margin:25px 0;color:#166534;border-radius:4px;">
+                <h3 style="margin-top:0;color:#166534;">Paid in Full with Gift Certificate</h3>
+                <p style="margin:0;">Applied <strong>${gc_applied_amt:.2f}</strong> from Gift Certificate <strong>{safe_serial}</strong> &mdash; no additional payment is due.{rem_text}</p>
+            </div>
+        """
+    else:
+        payment_section_html = f"""
+            <div style="background:#f9f9f9;padding:20px;border-left:4px solid #008CFF;margin:25px 0;">
+                <h3 style="margin-top:0;">Payment Instructions</h3>
+                <p>{"Remaining Balance Due" if gc_applied_amt > 0 else "Total Due"}: <strong>${formatted_due}</strong>. Venmo to <strong>@aiarabakery</strong>.</p>
+                <a href="https://venmo.com/aiarabakery" style="display:inline-block;background:#008CFF;color:white;padding:12px 25px;text-decoration:none;border-radius:4px;font-weight:bold;">Pay ${formatted_due} with Venmo</a>
+                <p style="margin-top:15px;font-size:0.85em;">No Venmo? Zelle: <strong>breadbygreg@gmail.com</strong></p>
+            </div>
+        """
+
     html_content = f"""
         <html><body style="font-family:sans-serif;line-height:1.6;color:#333;">
         <div style="max-width:600px;margin:0 auto;padding:20px;border:1px solid #eee;border-radius:8px;">
             <h2 style="color:#d4a373;">Hello{"" if not safe_name else " " + safe_name}!</h2>
             {status_alert}
+            {gc_error_html}
             <div style="background:#fdfaf5;padding:18px 20px;border:1px solid #e6d5c3;border-radius:6px;margin:20px 0;">
                 <h3 style="margin:0 0 12px 0;color:#5d4037;font-size:1.05em;">Order Receipt</h3>
                 <table role="presentation" style="width:100%;border-collapse:collapse;font-size:0.95em;">
@@ -323,20 +648,12 @@ def send_bakery_email(recipient, name=None, total="0.00", is_late=False, order_s
                         {receipt_rows}
                     </tbody>
                     <tfoot>
-                        <tr>
-                            <td style="padding:12px 0 0 0;font-weight:bold;color:#5d4037;">Total Due</td>
-                            <td style="padding:12px 0 0 0;text-align:right;font-weight:bold;font-size:1.1em;color:#5d4037;">${formatted_total}</td>
-                        </tr>
+                        {tfoot_html}
                     </tfoot>
                 </table>
             </div>
             {pickup_details_html}
-            <div style="background:#f9f9f9;padding:20px;border-left:4px solid #008CFF;margin:25px 0;">
-                <h3 style="margin-top:0;">Payment Instructions</h3>
-                <p>Total Due: <strong>${formatted_total}</strong>. Venmo to <strong>@aiarabakery</strong>.</p>
-                <a href="https://venmo.com/aiarabakery" style="display:inline-block;background:#008CFF;color:white;padding:12px 25px;text-decoration:none;border-radius:4px;font-weight:bold;">Pay with Venmo</a>
-                <p style="margin-top:15px;font-size:0.85em;">No Venmo? Zelle: <strong>breadbygreg@gmail.com</strong></p>
-            </div>
+            {payment_section_html}
             <p>Orders close on {html.escape(deadline_text)}.</p>
             <small style="color:#888;">Aiara Bakery | <a href="{unsubscribe_url}">Unsubscribe</a></small>
         </div></body></html>
@@ -368,6 +685,7 @@ def send_vip_email(
     notes="",
     intro_html=None,
     addon_total=0.0,
+    extra_loaf_total=0.0,
     upgrade_fee=None,
     total_due=None,
     has_subscription_loaf=True,
@@ -378,8 +696,9 @@ def send_vip_email(
     pickup_details_html = build_pickup_details_html(logistics, logistics_details, notes)
     has_premium = has_multigrain_upgrade(order_summary)
     addon_amt = float(addon_total or 0.0)
+    extra_loaf_amt = float(extra_loaf_total or 0.0)
     upgrade_amt = float(upgrade_fee) if upgrade_fee is not None else (4.00 if has_premium else 0.0)
-    due_amt = float(total_due) if total_due is not None else round(addon_amt + upgrade_amt, 2)
+    due_amt = float(total_due) if total_due is not None else round(addon_amt + extra_loaf_amt + upgrade_amt, 2)
     intro_paragraph = intro_html or "Your VIP order for this week is locked in. We've added it to the bake list!"
 
     if has_subscription_loaf and due_amt == 0:
@@ -389,9 +708,8 @@ def send_vip_email(
                 <p style="margin:0;"><strong>Status:</strong> Your loaf is covered by your monthly VIP subscription &mdash; no additional payment is due. We'll see you at pickup!</p>
             </div>
         """
-    elif addon_amt > 0:
+    elif addon_amt > 0 or extra_loaf_amt > 0:
         formatted_due = f"{due_amt:.2f}"
-        formatted_addon = f"{addon_amt:.2f}"
         status_label = f"VIP + ${formatted_due} Due" if has_subscription_loaf else f"${formatted_due} Due"
         status_cell_html = f'<td style="padding:12px 0 0 0;text-align:right;font-weight:bold;color:#9b2c2c;">{status_label}</td>'
         breakdown_parts = []
@@ -399,7 +717,10 @@ def send_vip_email(
             breakdown_parts.append(f"Multi-grain VIP upgrade (${upgrade_amt:.2f})")
         elif has_subscription_loaf:
             breakdown_parts.append("Weekly loaf covered by VIP")
-        breakdown_parts.append(f"Holiday Add-on (${formatted_addon}, full price &mdash; not included in subscription)")
+        if extra_loaf_amt > 0:
+            breakdown_parts.append(f"Additional loaf(s) (${extra_loaf_amt:.2f}, retail price &mdash; 1 loaf/week included in VIP)")
+        if addon_amt > 0:
+            breakdown_parts.append(f"Holiday Add-on (${addon_amt:.2f}, full price &mdash; not included in subscription)")
         breakdown_text = " + ".join(breakdown_parts)
         upgrade_notice = f"""
             <div style="background:#fff5f5;padding:18px;border:1px solid #feb2b2;border-left:4px solid #c53030;border-radius:4px;margin:20px 0;color:#9b2c2c;">
@@ -510,20 +831,54 @@ def submit():
         if request.form.get('website_url'): return redirect(url_for('home'))
         name, contact = request.form.get('name'), request.form.get('contact').strip().lower()
         order_summary = request.form.get('order_summary', '')
-        order_total = format_currency(request.form.get('order_total', '0.00'))
+        submitted_total = format_currency(request.form.get('order_total', '0.00'))
         timestamp = datetime.now(ZoneInfo('America/New_York'))
-        _, deadline_dt, _ = get_bake_settings()
-        is_late = timestamp > deadline_dt
         sheet = get_sheet()
+        settings = get_settings_dict(sheet)
+        _, deadline_dt, _ = _parse_bake_dates(settings) if settings.get('Next Bake Date') else get_bake_settings()
+        is_late = timestamp > deadline_dt
         logistics_choice = request.form.get('logistics', '')
         field_key = LOGISTICS_MAP.get(logistics_choice)
         logistics_details = request.form.get(field_key, 'N/A') if field_key else "N/A"
         notes = (request.form.get('notes') or '').strip()
         is_subscribing = "Yes" if request.form.get('subscription') else "No"
+
+        # Server-side order total check (protects gift card deductions against tampering)
+        try:
+            menu_items = sheet.worksheet("Menu").get_all_records()
+        except Exception:
+            menu_items = []
+        order_total_float = calculate_regular_order_total(order_summary, menu_items, fallback_total=submitted_total)
+        order_total = f"{order_total_float:.2f}"
+
+        raw_gc_code = (request.form.get('gift_card_code') or '').strip()
+        gc_result = apply_gift_card_to_order(
+            sheet,
+            raw_gc_code,
+            order_total_float,
+            name,
+            contact,
+            timestamp,
+            bake_date_str=str(settings.get('Next Bake Date', '')).strip(),
+        )
+        order_notes = notes
+        if gc_result["error"]:
+            gc_note_tag = f"[Gift Card {gc_result['serial']}: not applied - {gc_result['error']}]"
+            order_notes = f"{notes} {gc_note_tag}".strip() if notes else gc_note_tag
+
         sheet.worksheet("Orders").append_row([
-            timestamp.strftime("%m/%d/%Y %H:%M:%S"), name, contact, order_summary, 
-            logistics_choice, logistics_details, is_subscribing, notes,
-            f"${order_total}", "Pending"
+            timestamp.strftime("%m/%d/%Y %H:%M:%S"),
+            name,
+            contact,
+            order_summary,
+            logistics_choice,
+            logistics_details,
+            is_subscribing,
+            order_notes,
+            f"${order_total}",
+            gc_result["payment_status"],
+            gc_result["payment_method"],
+            gc_result["gift_card_ref"],
         ], value_input_option='USER_ENTERED')
         
         if request.form.get('join_list') or is_subscribing == "Yes":
@@ -556,19 +911,31 @@ def submit():
             logistics=logistics_choice,
             logistics_details=logistics_details,
             notes=notes,
+            gc_serial=gc_result["serial"] if gc_result["ok"] else "",
+            gc_applied=gc_result["applied"],
+            gc_remaining=gc_result["balance_after"],
+            amount_due=gc_result["amount_due"],
+            gc_error=gc_result["error"],
         )
         if is_subscribing == "Yes":
             send_subscription_email("Welcome to the VIP Roster!", contact, name)
-        return redirect(url_for(
-            'success',
-            name=name,
-            total=order_total,
-            order_summary=order_summary,
-            logistics=logistics_choice,
-            logistics_details=logistics_details,
-            notes=notes,
-            is_late=is_late,
-        ))
+        redirect_params = {
+            'name': name,
+            'total': order_total,
+            'amount_due': f"{gc_result['amount_due']:.2f}",
+            'order_summary': order_summary,
+            'logistics': logistics_choice,
+            'logistics_details': logistics_details,
+            'notes': notes,
+            'is_late': is_late,
+        }
+        if gc_result["ok"]:
+            redirect_params['gc_serial'] = gc_result['serial']
+            redirect_params['gc_applied'] = f"{gc_result['applied']:.2f}"
+            redirect_params['gc_remaining'] = f"{gc_result['balance_after']:.2f}"
+        elif gc_result["error"]:
+            redirect_params['gc_error'] = gc_result['error']
+        return redirect(url_for('success', **redirect_params))
     except Exception as e: return f"Error: {e}"
 
 @app.route('/subscribe', methods=['POST'])
@@ -701,6 +1068,7 @@ def vip_submit():
             logistics_details=logistics_details,
             notes=notes,
             addon_total=pricing["addon_total"],
+            extra_loaf_total=pricing["extra_loaf_total"],
             upgrade_fee=pricing["upgrade_fee"],
             total_due=pricing["total_due"],
             has_subscription_loaf=pricing["has_subscription_loaf"],
@@ -713,6 +1081,7 @@ def vip_submit():
             logistics_details=logistics_details,
             notes=notes,
             addon_total=f"{pricing['addon_total']:.2f}",
+            extra_loaf_total=f"{pricing['extra_loaf_total']:.2f}",
             upgrade_fee=f"{pricing['upgrade_fee']:.2f}",
             total_due=f"{pricing['total_due']:.2f}",
             has_sub="1" if pricing["has_subscription_loaf"] else "0",
@@ -806,6 +1175,14 @@ def vip_auto_order_task():
 def success():
     name = request.args.get('name', '')
     total = format_currency(request.args.get('total', '0.00'))
+    amount_due_raw = request.args.get('amount_due')
+    amount_due = format_currency(amount_due_raw if amount_due_raw is not None else total)
+    amount_due_float = _parse_float_price(amount_due)
+    gc_serial = request.args.get('gc_serial', '').strip().upper()
+    gc_applied_float = _parse_float_price(request.args.get('gc_applied', '0'))
+    gc_remaining_raw = request.args.get('gc_remaining')
+    gc_remaining = format_currency(gc_remaining_raw) if gc_remaining_raw is not None and gc_remaining_raw != '' else None
+    gc_error = request.args.get('gc_error', '').strip()
     order_summary = request.args.get('order_summary', '')
     order_items = parse_order_items(order_summary)
     logistics = request.args.get('logistics', '').strip()
@@ -818,6 +1195,13 @@ def success():
         'success.html',
         name=name,
         total=total,
+        amount_due=amount_due,
+        amount_due_float=amount_due_float,
+        gc_serial=gc_serial,
+        gc_applied=f"{gc_applied_float:.2f}",
+        gc_applied_float=gc_applied_float,
+        gc_remaining=gc_remaining,
+        gc_error=gc_error,
         order_summary=order_summary,
         order_items=order_items,
         logistics=logistics,
@@ -838,6 +1222,7 @@ def vip_success():
     notes = request.args.get('notes', '').strip()
     has_premium = has_multigrain_upgrade(order_summary)
     addon_total_float = _parse_float_price(request.args.get('addon_total', '0'))
+    extra_loaf_total_float = _parse_float_price(request.args.get('extra_loaf_total', '0'))
     upgrade_fee_float = _parse_float_price(
         request.args.get('upgrade_fee', '4.00' if has_premium else '0')
     )
@@ -845,7 +1230,7 @@ def vip_success():
     total_due_float = (
         _parse_float_price(total_due_arg)
         if total_due_arg is not None
-        else round(addon_total_float + upgrade_fee_float, 2)
+        else round(addon_total_float + extra_loaf_total_float + upgrade_fee_float, 2)
     )
     has_subscription_loaf = request.args.get('has_sub', '1') != '0'
     return render_template(
@@ -859,6 +1244,8 @@ def vip_success():
         has_premium=has_premium,
         addon_total=f"{addon_total_float:.2f}",
         addon_total_float=addon_total_float,
+        extra_loaf_total=f"{extra_loaf_total_float:.2f}",
+        extra_loaf_total_float=extra_loaf_total_float,
         upgrade_fee=f"{upgrade_fee_float:.2f}",
         upgrade_fee_float=upgrade_fee_float,
         total_due=f"{total_due_float:.2f}",
@@ -870,5 +1257,45 @@ def vip_success():
 def join():
     """Standalone lightweight signup page for QR code scans."""
     return render_template('join.html')
+
+
+@app.route('/gift-card', methods=['GET', 'POST'])
+def gift_card_lookup():
+    """Standalone gift certificate balance checker (returns only status + balance, never purchaser PII)."""
+    result = None
+    error = None
+    serial_input = (request.form.get('serial') or request.args.get('serial') or '').strip()
+    holder_input = (request.form.get('holder') or '').strip()
+
+    if request.method == 'POST':
+        if request.form.get('website_url'):
+            return redirect(url_for('gift_card_lookup'))
+        serial = normalize_gift_card_serial(serial_input)
+        if not serial:
+            error = "Please enter your gift certificate serial number (for example, AB-001)."
+        else:
+            try:
+                card = lookup_gift_card(get_sheet(), serial)
+                if not card or not verify_gift_card_holder(card, holder_input):
+                    error = "We couldn't match that certificate number and name/email. Double-check the code on your card or email greg@aiarabakery.com."
+                else:
+                    result = {
+                        "serial_id": card["serial_id"],
+                        "status": card["status"],
+                        "initial_value": f"{card['initial_value']:.2f}",
+                        "remaining_balance": f"{card['remaining_balance']:.2f}",
+                        "last_used_date": card["last_used_date"],
+                    }
+            except Exception as e:
+                print(f"Gift Card Lookup Error: {e}")
+                error = "Unable to check balance right now. Please try again in a moment."
+
+    return render_template(
+        'gift_card.html',
+        result=result,
+        error=error,
+        serial_input=serial_input,
+        holder_input=holder_input,
+    )
                          
 index = app

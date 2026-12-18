@@ -14,6 +14,15 @@
  *      .addSeparator()
  *      .addItem('Preview VIP Auto-Orders (Dry Run)', 'previewVipAutoOrderDryRun')
  *      .addItem('Run VIP Auto-Orders Now', 'runVipAutoOrderNow')
+ *      .addSeparator()
+ *      .addSubMenu(
+ *        ui.createMenu('🎁 Gift Cards')
+ *          .addItem('Issue New Gift Card', 'issueGiftCardDialog')
+ *          .addItem('Redeem Gift Card on Selected Order', 'redeemGiftCardOnSelectedOrder')
+ *          .addItem('Check Gift Card Balance', 'checkGiftCardBalanceDialog')
+ *          .addItem('Reverse / Refund Redemption', 'reverseGiftCardRedemptionDialog')
+ *          .addItem('Void Gift Card', 'voidGiftCardDialog')
+ *      )
  * 4. (Optional) To fire automatically the moment Settings!B5 (Next Bake Date) changes:
  *    In Apps Script -> Triggers (clock icon) -> Add Trigger:
  *      - Function: onNextBakeDateEdit

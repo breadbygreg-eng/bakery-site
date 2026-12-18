@@ -95,15 +95,19 @@
 
         {% if total_due_float > 0 %}
         <div class="upgrade-box">
-            {% if addon_total_float > 0 %}
+            {% if addon_total_float > 0 or extra_loaf_total_float > 0 %}
             <h3>Payment Due Now: ${{ total_due }}</h3>
             <p style="margin: 0 0 8px 0;">
                 {% if has_subscription_loaf and upgrade_fee_float > 0 %}
-                    Your weekly loaf includes a <strong>${{ upgrade_fee }} Multi-grain upgrade</strong>, plus <strong>${{ addon_total }}</strong> for your one-off Holiday Add-on (full price &mdash; not included in your subscription).
+                    Your weekly loaf includes a <strong>${{ upgrade_fee }} Multi-grain upgrade</strong>.
                 {% elif has_subscription_loaf %}
-                    Your weekly loaf is covered by your VIP subscription. Your one-off Holiday Add-on is <strong>${{ addon_total }}</strong> (full price &mdash; not included in your subscription).
-                {% else %}
-                    Your one-off Holiday Add-on total is <strong>${{ addon_total }}</strong> (full price &mdash; not included in your subscription).
+                    Your weekly loaf is covered by your VIP subscription.
+                {% endif %}
+                {% if extra_loaf_total_float > 0 %}
+                    Additional loaf(s) beyond your 1 weekly VIP loaf: <strong>${{ extra_loaf_total }}</strong> (retail price).
+                {% endif %}
+                {% if addon_total_float > 0 %}
+                    One-off Holiday Add-on: <strong>${{ addon_total }}</strong> (full price &mdash; not included in your subscription).
                 {% endif %}
             </p>
             <p style="margin: 0;">Please send <strong>${{ total_due }}</strong> via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>breadbygreg@gmail.com</strong>).</p>

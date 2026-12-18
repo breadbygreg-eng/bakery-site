@@ -482,3 +482,113 @@ test('matches Paid (Pending $25.00) VIP Holiday Add-on balance automatically', (
   assert.equal(res.needsReview.length, 0);
   assert.equal(ordersSheet.rows[1][9], 'Paid');
 });
+
+test('matches Andrew Sample alias for Drew Sample VIP extra loaf ($12.00)', () => {
+  const ordersSheet = new FakeSheet('Orders', [
+    ['Time Stamp', 'Name', 'Contact', 'Order Summary', 'Logistics Choice', 'Details', 'Subscription', 'Notes', 'Order Total', 'Payment Status'],
+    ['12/14/2026 11:54:52', 'Drew Sample', 'dsample@washingtonwaldorf.org', '2x Farmers Bread (Large)', 'WWS (Pickup)', 'Friday 12/18 at Pickup', 'Yes (VIP)', '', 'VIP + $12.00', 'Paid (Pending $12.00)'],
+  ]);
+  const vipSheet = new FakeSheet('Bread Subscriptions', [
+    ['Name', 'Email', 'Status', 'Last Date Paid'],
+    ['Drew Sample', 'dsample@washingtonwaldorf.org', 'Active', '12/01/2026'],
+  ]);
+  const messages = [
+    {
+      id: 'drew-extra-loaf-1',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Andrew Sample paid you $12.00',
+      date: new Date('2026-12-15T15:00:00Z'),
+      body: 'Andrew Sample paid You\nFarmers loaf\nTransfer Date and Amount: + $12.00',
+    },
+  ];
+
+  const ss = new FakeSpreadsheet([ordersSheet, vipSheet]);
+  const env = loadWatcherSandbox({ messages, spreadsheet: ss });
+  const res = env.api.watchPaymentEmails();
+
+  assert.equal(res.matched.length, 1);
+  assert.equal(res.needsReview.length, 0);
+  assert.equal(ordersSheet.rows[1][9], 'Paid');
+});
+
+test('Gift Certificate orders: ignores Paid (GC), clears $4 split without VIP collision, and activates Pending GC purchases', () => {
+  const ordersSheet = new FakeSheet('Orders', [
+    ['Time Stamp', 'Name', 'Contact', 'Order Summary', 'Logistics Choice', 'Details', 'Subscription', 'Notes', 'Order Total', 'Payment Status'],
+    // Fully paid by gift certificate -> must NEVER be treated as pending
+    ['12/18/2026 09:00:00', 'Linda Chen', 'linda@example.com', '1x Country Bread - Large', 'WWS (Pickup)', 'Friday', 'No', '', '$11.00', 'Paid (GC AB-001)'],
+    // Split payment whose Venmo remainder happens to be $4.00 -> must clear as Order Payment and preserve GC serial
+    ['12/18/2026 09:30:00', 'Marcus Lee', 'marcus@example.com', '1x Multi-grain Sandwich Loaf', 'WWS (Pickup)', 'Friday', 'No', '', '$15.00', 'GC AB-002 -$11.00 (Pending $4.00)'],
+  ]);
+  const vipSheet = new FakeSheet('Bread Subscriptions', [
+    ['Name', 'Email', 'Status', 'Last Date Paid'],
+  ]);
+  const giftCardsSheet = new FakeSheet('Gift Cards', [
+    ['Serial ID', 'Issue Date', 'Purchaser Name', 'Purchaser Contact', 'Recipient Name', 'Purchase Payment', 'Initial Value'],
+    ['AB-001', '12/18/2026', 'Sarah Chen', 'sarah@example.com', 'Linda Chen', 'Paid (Venmo)', 50],
+    ['AB-003', '12/18/2026', 'Elena Gomez', 'elena@example.com', 'Mom', 'Pending Payment', 50],
+  ]);
+  const messages = [
+    // Split remainder $4.00 via Venmo
+    {
+      id: 'gc-split-4',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Marcus Lee paid you $4.00',
+      date: new Date('2026-12-18T11:00:00Z'),
+      body: 'Marcus Lee paid You\nRemainder for bread\nTransfer Date and Amount: + $4.00',
+    },
+    // Pending Gift Card Purchase ($50.00) via Zelle
+    {
+      id: 'gc-buy-50',
+      from: 'Chase <no.reply.alerts@chase.com>',
+      subject: 'Elena Gomez sent you $50.00 with Zelle',
+      date: new Date('2026-12-18T12:00:00Z'),
+      body: 'Elena Gomez sent you $50.00 with Zelle.\nMemo: Gift certificate AB-003',
+    },
+    // Unrelated $11 payment from Linda -> should NOT match her already Paid (GC AB-001) order
+    {
+      id: 'gc-already-paid',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Linda Chen paid you $11.00',
+      date: new Date('2026-12-18T13:00:00Z'),
+      body: 'Linda Chen paid You\nExtra\nTransfer Date and Amount: + $11.00',
+    },
+  ];
+
+  const ss = new FakeSpreadsheet([ordersSheet, vipSheet, giftCardsSheet]);
+  const env = loadWatcherSandbox({ messages, spreadsheet: ss });
+  const res = env.api.watchPaymentEmails();
+
+  assert.equal(res.matched.length, 2);
+  assert.equal(res.matched[0].match.matchType, 'Order Payment');
+  assert.equal(ordersSheet.rows[2][9], 'Paid (GC AB-002 + Venmo)');
+  assert.equal(res.matched[1].match.matchType, 'Gift Card Purchase');
+  assert.equal(giftCardsSheet.rows[2][5], 'Paid (Zelle)');
+  // Linda's Paid (GC AB-001) row stayed untouched and did not falsely match
+  assert.equal(ordersSheet.rows[1][9], 'Paid (GC AB-001)');
+  assert.equal(res.needsReview.length, 1);
+  assert.equal(res.needsReview[0].payment.payerName, 'Linda Chen');
+});
+
+test('GiftCards.gs serial numbering starts at AB-001 and auto-increments cleanly', () => {
+  const gcSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'gift_cards.gs'), 'utf8');
+  const sandbox = { module: { exports: {} }, exports: {} };
+  vm.runInNewContext(gcSource, sandbox, { filename: 'gift_cards.gs' });
+  const gc = sandbox.module.exports;
+
+  assert.equal(gc._normalizeGiftCardSerial_('ab-1'), 'AB-001');
+  assert.equal(gc._normalizeGiftCardSerial_('AB012'), 'AB-012');
+  assert.equal(gc._normalizeGiftCardSerial_(' ab-1005 '), 'AB-1005');
+
+  const emptySheet = new FakeSheet('Gift Cards', [['Serial ID']]);
+  assert.equal(gc._nextGiftCardSerial_(emptySheet), 'AB-001');
+  assert.equal(gc._findNextEmptyGiftCardRow_(emptySheet), 2);
+
+  const populatedSheet = new FakeSheet('Gift Cards', [
+    ['Serial ID'],
+    ['AB-001'],
+    ['AB-002'],
+  ]);
+  assert.equal(gc._nextGiftCardSerial_(populatedSheet), 'AB-003');
+  assert.equal(gc._findNextEmptyGiftCardRow_(populatedSheet), 4);
+});
+

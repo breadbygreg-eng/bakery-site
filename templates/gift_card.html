@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gift Certificate Balance | Aiara Bakery</title>
+    <meta name="description" content="Check your Aiara Bakery physical gift certificate balance.">
+    <link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:ital,wght@0,400;0,700;1,700&family=Lato:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --primary-brown: #5d4037;
+            --accent-gold: #d4a373;
+            --cream-bg: #fdfaf5;
+            --ink-body: #3b312b;
+            --ink-muted: #7a7068;
+        }
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Lato', sans-serif;
+            background-color: var(--primary-brown);
+            color: white;
+            min-height: 100vh;
+        }
+        .container { max-width: 520px; margin: 0 auto; padding: 48px 20px; }
+        header { text-align: center; margin-bottom: 28px; }
+        header h1 {
+            font-family: 'Roboto Slab', serif;
+            font-size: 2.6rem;
+            color: var(--accent-gold);
+            margin: 0 0 6px 0;
+            font-style: italic;
+        }
+        header p {
+            margin: 0;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            font-size: 0.78rem;
+            color: rgba(255, 255, 255, 0.85);
+        }
+        .card {
+            background: var(--cream-bg);
+            color: var(--ink-body);
+            padding: 32px;
+            border-radius: 4px;
+            border-top: 5px solid var(--accent-gold);
+            box-shadow: 0 12px 35px rgba(0, 0, 0, 0.28);
+        }
+        .card h2 {
+            font-family: 'Roboto Slab', serif;
+            color: var(--primary-brown);
+            margin: 0 0 8px 0;
+            font-size: 1.45rem;
+        }
+        .subtitle {
+            margin: 0 0 22px 0;
+            font-size: 0.92rem;
+            color: var(--ink-muted);
+            line-height: 1.5;
+        }
+        label {
+            display: block;
+            margin-bottom: 6px;
+            font-weight: bold;
+            font-size: 0.88rem;
+            color: var(--primary-brown);
+        }
+        input[type="text"] {
+            width: 100%;
+            padding: 12px;
+            margin-bottom: 16px;
+            border: 1px solid #d5cabf;
+            border-radius: 4px;
+            box-sizing: border-box;
+            font-family: 'Lato', sans-serif;
+            font-size: 1rem;
+            background: #fff;
+        }
+        button[type="submit"] {
+            width: 100%;
+            padding: 16px;
+            background: var(--primary-brown);
+            color: white;
+            border: none;
+            border-radius: 3px;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 1.2px;
+            cursor: pointer;
+            font-family: 'Roboto Slab', serif;
+            font-size: 0.95rem;
+        }
+        button[type="submit"]:hover { filter: brightness(1.08); }
+        .result-box {
+            margin-top: 24px;
+            padding: 20px;
+            background: #fff;
+            border: 1px solid #e6d5c3;
+            border-left: 4px solid var(--accent-gold);
+            border-radius: 4px;
+        }
+        .balance-amount {
+            font-family: 'Roboto Slab', serif;
+            font-size: 2.2rem;
+            color: #166534;
+            font-weight: bold;
+            margin: 6px 0 10px 0;
+        }
+        .status-pill {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            background: #f0fdf4;
+            color: #166534;
+            border: 1px solid #bbf7d0;
+        }
+        .status-pill.inactive {
+            background: #f5f5f5;
+            color: #666;
+            border-color: #ddd;
+        }
+        .meta {
+            margin: 10px 0 0 0;
+            font-size: 0.88rem;
+            color: var(--ink-muted);
+            line-height: 1.5;
+        }
+        .error-box {
+            margin-top: 18px;
+            padding: 14px 16px;
+            background: #fff5f5;
+            border: 1px solid #feb2b2;
+            border-radius: 4px;
+            color: #9b2c2c;
+            font-size: 0.9rem;
+        }
+        .back-link {
+            display: block;
+            text-align: center;
+            margin-top: 22px;
+            color: var(--accent-gold);
+            text-decoration: underline;
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Aiara Bakery</h1>
+            <p>Gift Certificate Balance</p>
+        </header>
+
+        <div class="card">
+            <h2>Check Your Balance</h2>
+            <p class="subtitle">Enter the serial number printed on your physical gift certificate along with the purchaser or recipient name (or email) to see your remaining credit.</p>
+
+            <form method="POST" action="/gift-card">
+                <div style="display:none;" aria-hidden="true"><input type="text" name="website_url" tabindex="-1" autocomplete="off"></div>
+
+                <label for="serial">Certificate Serial Number</label>
+                <input type="text" id="serial" name="serial" required placeholder="e.g. AB-001" value="{{ serial_input }}" style="text-transform: uppercase;" autocomplete="off">
+
+                <label for="holder">Purchaser or Recipient Name (or Email)</label>
+                <input type="text" id="holder" name="holder" required placeholder="e.g. Smith or you@example.com" value="{{ holder_input }}" autocomplete="off">
+
+                <button type="submit">Check Balance</button>
+            </form>
+
+            {% if error %}
+            <div class="error-box">{{ error }}</div>
+            {% endif %}
+
+            {% if result %}
+            <div class="result-box">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <strong style="color: var(--primary-brown); font-size: 0.95rem;">{{ result.serial_id }}</strong>
+                    <span class="status-pill {% if result.status not in ('Active', 'Partially Redeemed') %}inactive{% endif %}">{{ result.status }}</span>
+                </div>
+                <div class="balance-amount">${{ result.remaining_balance }}</div>
+                <p class="meta">
+                    Original Value: <strong>${{ result.initial_value }}</strong>
+                    {% if result.last_used_date %}<br>Last Used: {{ result.last_used_date }}{% endif %}
+                </p>
+            </div>
+            {% endif %}
+        </div>
+
+        <a href="/" class="back-link">&larr; Back to Weekly Bread Order Page</a>
+    </div>
+</body>
+</html>

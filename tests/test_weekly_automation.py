@@ -25,7 +25,7 @@ class FakeWorksheet:
     def update_cell(self, row, col, val):
         self.updated_cells.append((row, col, val))
 
-    def append_row(self, values, value_input_option="USER_ENTERED"):
+    def append_row(self, values, value_input_option="USER_ENTERED", table_range=None):
         self.appended_rows.append(values)
 
 
@@ -542,7 +542,194 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
         self.assertIn("Holiday Specials &amp; Add-ons (Not Included in Subscription)", email_html)
         self.assertIn("$25.00 Add-on", email_html)
 
+    def test_vip_extra_loaf_billing_and_portal(self):
+        menu = [
+            {"Item Name": "Country Bread - Large", "Price": "11", "Status": "Active", "VIP": "Yes", "Remaining": "5", "Description": ""},
+            {"Item Name": "Farmers Bread", "Price": "12", "Status": "Active", "VIP": "Yes", "Remaining": "5", "Description": ""},
+            {"Item Name": "Multi-grain Sandwich Loaf", "Price": "15", "Status": "Active", "VIP": "Yes", "Remaining": "5", "Description": ""},
+        ]
+
+        # Drew Sample scenario: 2x Farmers Bread -> 1 included VIP loaf + 1 extra at $12 retail
+        p_drew = self.app_mod.calculate_vip_order_pricing("2x Farmers Bread", menu)
+        self.assertTrue(p_drew["has_subscription_loaf"])
+        self.assertEqual(p_drew["subscription_summary"], "1x Farmers Bread")
+        self.assertEqual(p_drew["extra_loaf_total"], 12.0)
+        self.assertEqual(p_drew["upgrade_fee"], 0.0)
+        self.assertEqual(p_drew["total_due"], 12.0)
+        self.assertEqual(p_drew["order_total_label"], "VIP + $12.00")
+        self.assertEqual(p_drew["payment_status"], "Paid (Pending $12.00)")
+
+        # Two different loaves: VIP credit applies to higher-value loaf ($12 Farmers), extra is $11 Country
+        p_mix = self.app_mod.calculate_vip_order_pricing("1x Country Bread - Large, 1x Farmers Bread", menu)
+        self.assertEqual(p_mix["subscription_summary"], "1x Farmers Bread")
+        self.assertEqual(p_mix["extra_loaf_total"], 11.0)
+        self.assertEqual(p_mix["total_due"], 11.0)
+        self.assertEqual(p_mix["payment_status"], "Paid (Pending $11.00)")
+
+        # 2x Multi-grain: 1 VIP loaf (+$4 upgrade) + 1 extra at full $15 retail = $19.00 due
+        p_mg2 = self.app_mod.calculate_vip_order_pricing("2x Multi-grain Sandwich Loaf", menu)
+        self.assertEqual(p_mg2["upgrade_fee"], 4.0)
+        self.assertEqual(p_mg2["extra_loaf_total"], 15.0)
+        self.assertEqual(p_mg2["total_due"], 19.0)
+        self.assertEqual(p_mg2["payment_status"], "Paid (Pending $19.00)")
+
+        # Verify /vip-submit + /vip-success render the $12.00 extra-loaf balance due
+        fake_settings = [
+            {"Setting Name": "Next Bake Date", "Value": "12/17/2026"},
+            {"Setting Name": "Store Status", "Value": "Open"},
+            {"Setting Name": "WWS (Pickup) Info", "Value": "Friday 12/18 at Pickup"},
+        ]
+        orders_ws = FakeWorksheet([])
+        vip_ws = FakeWorksheet([{"Name": "Drew Sample", "Email": "dsample@washingtonwaldorf.org", "Size": "Large"}])
+        fake_sheet = FakeSheet({
+            "Menu": FakeWorksheet(menu),
+            "Settings": FakeWorksheet(fake_settings),
+            "Orders": orders_ws,
+            "Bread Subscriptions": vip_ws,
+        })
+        sent_emails = []
+        with patch.object(self.app_mod, "get_sheet", return_value=fake_sheet), \
+             patch.object(self.app_mod.vip_auto_order, "record_vip_last_order"), \
+             patch.object(self.app_mod, "call_brevo_api", side_effect=lambda subj, rcpt, body: sent_emails.append((subj, rcpt, body))):
+            resp = self.client.post("/vip-submit", data={
+                "name": "Drew Sample",
+                "contact": "dsample@washingtonwaldorf.org",
+                "order_summary": "2x Farmers Bread",
+                "logistics": "WWS (Pickup)",
+                "wws_pickup_window": "Friday 12/18 at Pickup",
+                "notes": "",
+            }, follow_redirects=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(orders_ws.appended_rows[0][8], "VIP + $12.00")
+        self.assertEqual(orders_ws.appended_rows[0][9], "Paid (Pending $12.00)")
+        page_html = resp.get_data(as_text=True)
+        self.assertIn("Payment Due Now: $12.00", page_html)
+        self.assertIn("Additional loaf(s)", page_html)
+        self.assertIn("Payment Due Now: $12.00", sent_emails[0][2])
+
+    def test_gift_certificate_checkout_and_lookup_flow(self):
+        menu = [
+            {"Item Name": "Country Bread - Large", "Price": "11", "Status": "Active", "VIP": "Yes", "Remaining": "10", "Description": ""},
+            {"Item Name": "Multi-grain Sandwich Loaf", "Price": "15", "Status": "Active", "VIP": "Yes", "Remaining": "10", "Description": ""},
+        ]
+        fake_settings = [
+            {"Setting Name": "Next Bake Date", "Value": "12/24/2026"},
+            {"Setting Name": "Store Status", "Value": "Open"},
+            {"Setting Name": "WWS (Pickup) Info", "Value": "Friday 12/25 at Pickup"},
+        ]
+        gc_rows = [
+            {
+                "Serial ID": "AB-001",
+                "Issue Date": "12/18/2026",
+                "Purchaser Name": "Sarah Chen",
+                "Purchaser Contact": "sarah@example.com",
+                "Recipient Name": "Linda Chen",
+                "Purchase Payment": "Paid (Venmo)",
+                "Initial Value": 50.0,
+                "Total Redeemed": 0.0,
+                "Remaining Balance": 50.0,
+                "Manual Override": "",
+                "Status": "Active",
+                "Last Used Date": "",
+            },
+            {
+                "Serial ID": "AB-002",
+                "Issue Date": "12/18/2026",
+                "Purchaser Name": "Marcus Lee",
+                "Purchaser Contact": "marcus@example.com",
+                "Recipient Name": "",
+                "Purchase Payment": "Paid (Cash)",
+                "Initial Value": 25.0,
+                "Total Redeemed": 14.0,
+                "Remaining Balance": 11.0,
+                "Manual Override": "",
+                "Status": "Partially Redeemed",
+                "Last Used Date": "12/10/2026",
+            },
+        ]
+
+        # 1. Full redemption: AB-001 ($50) on $11 loaf -> Paid (GC AB-001), Venmo box hidden
+        orders_ws = FakeWorksheet([])
+        gc_log_ws = FakeWorksheet([])
+        fake_sheet = FakeSheet({
+            "Menu": FakeWorksheet(menu),
+            "Settings": FakeWorksheet(fake_settings),
+            "Orders": orders_ws,
+            "Gift Cards": FakeWorksheet(gc_rows),
+            "Gift Card Log": gc_log_ws,
+        })
+        emails_full = []
+        with patch.object(self.app_mod, "get_sheet", return_value=fake_sheet), \
+             patch.object(self.app_mod, "call_brevo_api", side_effect=lambda subj, rcpt, body: emails_full.append(body)):
+            resp = self.client.post("/submit", data={
+                "name": "Linda Chen",
+                "contact": "linda@example.com",
+                "order_summary": "1x Country Bread - Large",
+                "order_total": "11.00",
+                "logistics": "WWS (Pickup)",
+                "wws_pickup_window": "Friday 12/25 at Pickup",
+                "gift_card_code": "ab-1",
+                "notes": "",
+            }, follow_redirects=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(orders_ws.appended_rows[0][8], "$11.00")
+        self.assertEqual(orders_ws.appended_rows[0][9], "Paid (GC AB-001)")
+        self.assertEqual(orders_ws.appended_rows[0][10], "Gift Certificate")
+        self.assertEqual(orders_ws.appended_rows[0][11], "AB-001 (-$11.00)")
+        self.assertEqual(len(gc_log_ws.appended_rows), 1)
+        self.assertEqual(gc_log_ws.appended_rows[0][1], "AB-001")
+        self.assertEqual(gc_log_ws.appended_rows[0][5], 11.0)
+        self.assertEqual(gc_log_ws.appended_rows[0][10], 39.0)
+        body = resp.get_data(as_text=True)
+        self.assertIn("Paid in Full with Gift Certificate", body)
+        self.assertIn("$39.00", body)
+        self.assertNotIn("Step 2: Complete Your Payment", body)
+        self.assertIn("Paid in Full with Gift Certificate", emails_full[0])
+
+        # 2. Split payment: AB-002 ($11 remaining) on $15 loaf -> GC AB-002 -$11.00 (Pending $4.00)
+        orders_ws2 = FakeWorksheet([])
+        gc_log_ws2 = FakeWorksheet([])
+        fake_sheet2 = FakeSheet({
+            "Menu": FakeWorksheet(menu),
+            "Settings": FakeWorksheet(fake_settings),
+            "Orders": orders_ws2,
+            "Gift Cards": FakeWorksheet(gc_rows),
+            "Gift Card Log": gc_log_ws2,
+        })
+        emails_split = []
+        with patch.object(self.app_mod, "get_sheet", return_value=fake_sheet2), \
+             patch.object(self.app_mod, "call_brevo_api", side_effect=lambda subj, rcpt, body: emails_split.append(body)):
+            resp2 = self.client.post("/submit", data={
+                "name": "Marcus Lee",
+                "contact": "marcus@example.com",
+                "order_summary": "1x Multi-grain Sandwich Loaf",
+                "order_total": "15.00",
+                "logistics": "WWS (Pickup)",
+                "wws_pickup_window": "Friday 12/25 at Pickup",
+                "gift_card_code": "AB-002",
+                "notes": "",
+            }, follow_redirects=True)
+        self.assertEqual(resp2.status_code, 200)
+        self.assertEqual(orders_ws2.appended_rows[0][9], "GC AB-002 -$11.00 (Pending $4.00)")
+        self.assertEqual(orders_ws2.appended_rows[0][10], "Gift Certificate + Venmo/Zelle")
+        body2 = resp2.get_data(as_text=True)
+        self.assertIn("Pay $4.00 @aiarabakery", body2)
+        self.assertIn("Pay $4.00 with Venmo", emails_split[0])
+
+        # 3. /gift-card standalone balance lookup verifies holder and never leaks PII
+        with patch.object(self.app_mod, "get_sheet", return_value=fake_sheet):
+            ok_lookup = self.client.post("/gift-card", data={"serial": "ab-1", "holder": "Chen"})
+            bad_lookup = self.client.post("/gift-card", data={"serial": "AB-001", "holder": "Stranger"})
+        self.assertEqual(ok_lookup.status_code, 200)
+        ok_html = ok_lookup.get_data(as_text=True)
+        self.assertIn("AB-001", ok_html)
+        self.assertIn("$50.00", ok_html)
+        self.assertNotIn("sarah@example.com", ok_html)
+        bad_html = bad_lookup.get_data(as_text=True)
+        self.assertIn("couldn&#39;t match", bad_html)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

@@ -397,6 +397,7 @@
 
         <div class="menu-section">
             <h2>Select Your Loaf</h2>
+            <p class="addon-subtitle">Your VIP subscription includes 1 loaf per week. Any additional loaves are billed at full retail price.</p>
             {% for item in items %}
             <div class="item">
                 {% if item.photo_url %}
@@ -426,7 +427,7 @@
                     {% endif %}
                 </div>
                 <div class="item-qty-wrap">
-                    <select class="qty-select" data-name="{{ item['Item Name'] }}" aria-label="Quantity for {{ item['Item Name'] }}">
+                    <select class="qty-select" data-name="{{ item['Item Name'] }}" data-price="{{ item['Price'] }}" aria-label="Quantity for {{ item['Item Name'] }}">
                         <option value="0">0</option>
                         <option value="1">1</option>
                         <option value="2">2</option>
@@ -592,22 +593,43 @@
 
         function computeExtraDue() {
             let upgradeTotal = 0;
+            let extraLoafTotal = 0;
             let addonTotal = 0;
+            const loafUnits = [];
+
             qtySelects.forEach(s => {
                 const qty = parseInt(s.value) || 0;
                 if (qty <= 0) return;
+                const price = parseFloat(String(s.getAttribute('data-price') || '0').replace(/[$,]/g, '')) || 0;
+                const name = s.getAttribute('data-name') || '';
                 if (s.getAttribute('data-addon') === '1') {
-                    const price = parseFloat(s.getAttribute('data-price')) || 0;
                     addonTotal += qty * price;
-                } else if ((s.getAttribute('data-name') || '').includes('Multi-grain')) {
-                    upgradeTotal += qty * 4;
+                } else {
+                    const isMg = name.toLowerCase().includes('multi-grain');
+                    const savings = price - (isMg ? 4 : 0);
+                    for (let i = 0; i < qty; i++) {
+                        loafUnits.push({ name, price, isMg, savings });
+                    }
                 }
             });
-            return { upgradeTotal, addonTotal, totalDue: upgradeTotal + addonTotal };
+
+            if (loafUnits.length > 0) {
+                let bestIdx = 0;
+                for (let i = 1; i < loafUnits.length; i++) {
+                    if (loafUnits[i].savings > loafUnits[bestIdx].savings) bestIdx = i;
+                }
+                if (loafUnits[bestIdx].isMg) upgradeTotal += 4;
+                for (let i = 0; i < loafUnits.length; i++) {
+                    if (i !== bestIdx) extraLoafTotal += loafUnits[i].price;
+                }
+            }
+
+            const totalDue = Math.round((upgradeTotal + extraLoafTotal + addonTotal) * 100) / 100;
+            return { upgradeTotal, extraLoafTotal, addonTotal, totalDue };
         }
 
         function updateExtraNotice() {
-            const { upgradeTotal, addonTotal, totalDue } = computeExtraDue();
+            const { upgradeTotal, extraLoafTotal, addonTotal, totalDue } = computeExtraDue();
             if (totalDue <= 0) {
                 notice.style.display = 'none';
                 notice.innerHTML = '';
@@ -615,6 +637,7 @@
             }
             const parts = [];
             if (upgradeTotal > 0) parts.push('<strong>$' + upgradeTotal.toFixed(2) + '</strong> Multi-grain upgrade');
+            if (extraLoafTotal > 0) parts.push('<strong>$' + extraLoafTotal.toFixed(2) + '</strong> extra loaf(s) (1 loaf included in VIP; additional loaves billed at retail)');
             if (addonTotal > 0) parts.push('<strong>$' + addonTotal.toFixed(2) + '</strong> Holiday Add-on (full price, not included in subscription)');
             notice.innerHTML =
                 '<strong>Additional Payment Due: $' + totalDue.toFixed(2) + '</strong><br>' +

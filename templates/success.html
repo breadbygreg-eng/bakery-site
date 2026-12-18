@@ -207,18 +207,61 @@
                     {% endif %}
                 </tbody>
                 <tfoot>
+                    {% if gc_applied_float is defined and gc_applied_float > 0 and gc_serial %}
+                    <tr>
+                        <td style="padding:10px 0 4px 0;color:#5d4037;border-bottom:none;">Order Total</td>
+                        <td class="qty-col" style="padding:10px 0 4px 0;font-weight:normal;border-bottom:none;">${{ total }}</td>
+                    </tr>
+                    <tr>
+                        <td style="padding:4px 0;color:#166534;border-bottom:none;">Gift Certificate ({{ gc_serial }})</td>
+                        <td class="qty-col" style="padding:4px 0;color:#166534;border-bottom:none;">-${{ gc_applied }}</td>
+                    </tr>
+                    <tr class="receipt-total-row">
+                        <td style="border-top:1px solid #e6d5c3;">Balance Due</td>
+                        <td class="qty-col" style="border-top:1px solid #e6d5c3;">${{ amount_due }}</td>
+                    </tr>
+                    {% if gc_remaining is not none %}
+                    <tr>
+                        <td style="padding:6px 0 0 0;font-size:0.85rem;color:#666;border-bottom:none;">Remaining Balance ({{ gc_serial }})</td>
+                        <td class="qty-col" style="padding:6px 0 0 0;font-size:0.85rem;color:#166534;border-bottom:none;">${{ gc_remaining }}</td>
+                    </tr>
+                    {% endif %}
+                    {% else %}
                     <tr class="receipt-total-row">
                         <td>Total Due</td>
-                        <td class="qty-col">${{ total }}</td>
+                        <td class="qty-col">${{ amount_due if amount_due is defined else total }}</td>
                     </tr>
+                    {% endif %}
                 </tfoot>
             </table>
         </div>
-        
+
+        {% if gc_error is defined and gc_error %}
+        <div style="background: #fffbeb; border: 1px solid #f6d58e; padding: 15px; margin-bottom: 20px; border-radius: 4px; color: #92400e; font-size: 0.9rem; text-align: left;">
+            <strong>Gift Certificate Note:</strong> {{ gc_error }}
+        </div>
+        {% endif %}
+
+        {% if gc_applied_float is defined and gc_applied_float > 0 and amount_due_float is defined and amount_due_float <= 0 %}
+        <div class="payment-box">
+            <h3 style="margin-top: 0; color: #166534; font-family: 'Playfair Display', serif;">Paid in Full with Gift Certificate</h3>
+            <p style="color: #15803d; margin-bottom: 0;">
+                We applied <strong>${{ gc_applied }}</strong> from Gift Certificate <strong>{{ gc_serial }}</strong> &mdash; no additional payment is due!
+                {% if gc_remaining is not none %}<br>Remaining balance on {{ gc_serial }}: <strong>${{ gc_remaining }}</strong>.{% endif %}
+            </p>
+        </div>
+        {% else %}
+        {% set pay_amount = amount_due if amount_due is defined else total %}
         <div class="payment-box">
             <h3 style="margin-top: 0; color: #166534; font-family: 'Playfair Display', serif;">Step 2: Complete Your Payment</h3>
-            <p style="color: #15803d; margin-bottom: 0;">Your total due for this bake is <strong>${{ total }}</strong>. To secure your loaves, please send your payment via Venmo.</p>
-            <a href="https://venmo.com/aiarabakery" target="_blank" class="venmo-btn">Pay ${{ total }} @aiarabakery</a>
+            <p style="color: #15803d; margin-bottom: 0;">
+                {% if gc_applied_float is defined and gc_applied_float > 0 %}
+                    Your gift certificate covered <strong>${{ gc_applied }}</strong>. Your remaining balance due for this bake is <strong>${{ pay_amount }}</strong>.
+                {% else %}
+                    Your total due for this bake is <strong>${{ pay_amount }}</strong>. To secure your loaves, please send your payment via Venmo.
+                {% endif %}
+            </p>
+            <a href="https://venmo.com/aiarabakery" target="_blank" class="venmo-btn">Pay ${{ pay_amount }} @aiarabakery</a>
             
             <hr style="border: none; border-top: 1px solid #bbf7d0; margin: 20px 0 15px 0;">
             <p style="margin: 0; font-size: 0.95rem; color: #166534;">
@@ -226,6 +269,7 @@
                 Please send payments to <strong>breadbygreg@gmail.com</strong>.
             </p>
         </div>
+        {% endif %}
 
         {% if is_late %}
         <div style="background: #fff5f5; border: 1px solid #feb2b2; padding: 15px; margin-bottom: 20px; border-radius: 4px; color: #9b2c2c; font-size: 0.9rem; text-align: left;">

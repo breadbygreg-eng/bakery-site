@@ -38,6 +38,7 @@ const PAYMENT_CRON_SECRET = '';            // Optional: match CRON_SECRET in Ver
 
 const PAYMENT_LOG_SHEET_NAME = 'Payment Log';
 const PAYMENT_ALIASES_SHEET_NAME = 'Payment Aliases';
+const GIFT_CARDS_SHEET_NAME = 'Gift Cards';
 
 // Built-in nickname/spouse aliases (you can also add rows in the "Payment Aliases" tab)
 const DEFAULT_PAYMENT_ALIASES = {
@@ -48,6 +49,7 @@ const DEFAULT_PAYMENT_ALIASES = {
   'jenni chaves': 'jchaves@washingtonwaldorf.org',
   'aryadne bryant': 'aryadne.bryant@gmail.com',
   'a bryant': 'aryadne.bryant@gmail.com',
+  'andrew sample': 'dsample@washingtonwaldorf.org',
 };
 
 // Gmail search query (broad enough for direct + forwarded Venmo/Zelle alerts;
@@ -110,6 +112,7 @@ function runPaymentWatcher_(opts) {
   const ss = _openOrdersSpreadsheet_();
   const ordersSheet = ss.getSheetByName('Orders');
   const vipSheet = ss.getSheetByName('Bread Subscriptions');
+  const giftCardsSheet = ss.getSheetByName(GIFT_CARDS_SHEET_NAME);
   const logSheet = _ensurePaymentLogSheet_(ss);
   const aliasMap = _loadAliasMap_(ss);
 
@@ -130,6 +133,7 @@ function runPaymentWatcher_(opts) {
   // Load current sheet data once for matching (we update in-memory mirrors as matches occur)
   const orderRecords = _loadOrders_(ordersSheet);
   const vipRecords = _loadVips_(vipSheet);
+  const giftCardRecords = _loadGiftCards_(giftCardsSheet);
 
   // Collect candidate messages oldest-first so chronological payments match cleanly
   const messages = [];
@@ -166,16 +170,16 @@ function runPaymentWatcher_(opts) {
       continue;
     }
 
-    const match = matchPaymentToRecords(parsed, orderRecords, vipRecords, aliasMap);
+    const match = matchPaymentToRecords(parsed, orderRecords, vipRecords, aliasMap, giftCardRecords);
 
     if (match.status === 'Matched') {
       if (!dryRun) {
-        _applyMatchToSheets_(ordersSheet, vipSheet, match, parsed);
+        _applyMatchToSheets_(ordersSheet, vipSheet, giftCardsSheet, match, parsed);
         _appendPaymentLog_(logSheet, parsed, match);
         processedIds[msgId] = true;
       }
       // Mirror updates in memory so subsequent emails in the same run don't double-match
-      _applyMatchInMemory_(orderRecords, vipRecords, match, parsed);
+      _applyMatchInMemory_(orderRecords, vipRecords, giftCardRecords, match, parsed);
       if (match.updatedVip) summary.vipUpdated = true;
       summary.matched.push({ payment: parsed, match: match });
     } else {
@@ -402,9 +406,10 @@ function _parseZellePayment_(from, cleanSubject, body, msg) {
  *   { status: 'Matched' | 'Needs Review', matchType, orderRows: [...], vipRow: number|null,
  *     updatedVip: boolean, targetSummary: string, note: string }
  */
-function matchPaymentToRecords(payment, orderRecords, vipRecords, aliasMap) {
+function matchPaymentToRecords(payment, orderRecords, vipRecords, aliasMap, giftCardRecords) {
   const amt = _roundCents_(payment.amount);
   const aliases = aliasMap || {};
+  const giftCards = giftCardRecords || [];
 
   // Resolve any explicit alias -> canonical email
   const normPayer = _normalizeName_(payment.payerName);
@@ -533,6 +538,29 @@ function matchPaymentToRecords(payment, orderRecords, vipRecords, aliasMap) {
     }
   }
 
+  // 4b. Pending Gift Card Purchase match (matches by AB-### serial in memo OR purchaser name + exact Initial Value)
+  const memoSerialMatch = String(payment.memo || '').match(/\b(AB-\d{3,6})\b/i);
+  const memoSerial = memoSerialMatch ? memoSerialMatch[1].toUpperCase() : '';
+  const matchingGcPurchases = giftCards.filter(function (gc) {
+    if (!gc.isPendingPayment || gc.initialValue === null) return false;
+    if (!_centsEq_(gc.initialValue, amt)) return false;
+    if (memoSerial && gc.serialId === memoSerial) return true;
+    return _isCustomerMatch_(payment.payerName, aliasEmail, gc.purchaserName, gc.purchaserContact);
+  });
+  if (matchingGcPurchases.length === 1) {
+    const gc = matchingGcPurchases[0];
+    return {
+      status: 'Matched',
+      matchType: 'Gift Card Purchase',
+      orderRows: [],
+      vipRow: null,
+      giftCardRow: gc.rowNumber,
+      updatedVip: false,
+      targetSummary: GIFT_CARDS_SHEET_NAME + '!F' + gc.rowNumber + ' (' + gc.serialId + ')',
+      note: 'Activated gift certificate ' + gc.serialId + ' ($' + amt.toFixed(2) + ')',
+    };
+  }
+
   // 5. Fallback: Flag-First (NEVER guess!)
   // Paused and Pending Bread Subscriptions rows are treated identically to standard a la carte customers.
   let reason = 'No open/unpaid order matching "' + payment.payerName + '" ($' + amt.toFixed(2) + ')';
@@ -548,6 +576,7 @@ function matchPaymentToRecords(payment, orderRecords, vipRecords, aliasMap) {
     matchType: 'Unmatched',
     orderRows: [],
     vipRow: null,
+    giftCardRow: null,
     updatedVip: false,
     targetSummary: '',
     note: reason,
@@ -560,18 +589,27 @@ function _loadOrders_(sheet) {
   if (!sheet) return [];
   const values = sheet.getDataRange().getValues();
   const records = [];
-  // Columns (0-indexed): 0=Time Stamp, 1=Name, 2=Contact, 3=Order Summary, ..., 8=Order Total, 9=Payment Status
+  // Columns (0-indexed): 0=Time Stamp, 1=Name, 2=Contact, 3=Order Summary, ..., 6=Subscription, 8=Order Total, 9=Payment Status
   for (let r = 1; r < values.length; r++) {
     const row = values[r];
     const name = String(row[1] || '').trim();
     const email = String(row[2] || '').trim().toLowerCase();
+    const subscriptionCol = String(row[6] || '').trim();
     const totalRaw = String(row[8] || '').trim();
     const status = String(row[9] || '').trim();
     if (!name && !email) continue;
 
+    // Fully paid gift certificate orders (e.g., "Paid (GC AB-001)") have no Pending token -> ignored automatically.
+    const gcSplitMatch = status.match(/^(?:GC|Gift\s*Cert(?:ificate)?)\s+([A-Z0-9\-]+)/i);
+    const isGiftCardSplit = Boolean(gcSplitMatch);
+    const gcSerial = gcSplitMatch ? gcSplitMatch[1].toUpperCase() : '';
+
     const pendingBalanceMatch = status.match(/pending\s*\$([\d,]+(?:\.\d{1,2})?)/i);
     const pendingBalance = pendingBalanceMatch ? _parseDollarAmount_(pendingBalanceMatch[1]) : null;
-    const isPendingUpgrade = pendingBalance !== null && _centsEq_(pendingBalance, VIP_UPGRADE_AMOUNT);
+
+    // Only treat $4.00 pending as a VIP Multi-grain upgrade when it's actually a VIP row (never a GC split remainder!)
+    const isVipRow = /vip/i.test(subscriptionCol) || /^paid\s*\(\s*pending\s*\$4(?:\.00)?\s*\)$/i.test(status);
+    const isPendingUpgrade = !isGiftCardSplit && isVipRow && pendingBalance !== null && _centsEq_(pendingBalance, VIP_UPGRADE_AMOUNT);
     const isPending = /^pending$/i.test(status) || (pendingBalance !== null && !isPendingUpgrade);
     const totalAmount = (pendingBalance !== null && !isPendingUpgrade)
       ? pendingBalance
@@ -586,6 +624,33 @@ function _loadOrders_(sheet) {
       status: status,
       isPending: isPending,
       isPendingUpgrade: isPendingUpgrade,
+      isGiftCardSplit: isGiftCardSplit,
+      gcSerial: gcSerial,
+    });
+  }
+  return records;
+}
+
+function _loadGiftCards_(sheet) {
+  if (!sheet) return [];
+  const values = sheet.getDataRange().getValues();
+  const records = [];
+  // Columns: 0=Serial ID, 1=Issue Date, 2=Purchaser Name, 3=Purchaser Contact,
+  //          4=Recipient Name, 5=Purchase Payment, 6=Initial Value
+  for (let r = 1; r < values.length; r++) {
+    const row = values[r];
+    const serialId = String(row[0] || '').trim().toUpperCase();
+    if (!serialId) continue;
+    const purchasePayment = String(row[5] || '').trim();
+    records.push({
+      rowNumber: r + 1,
+      serialId: serialId,
+      purchaserName: String(row[2] || '').trim(),
+      purchaserContact: String(row[3] || '').trim().toLowerCase(),
+      recipientName: String(row[4] || '').trim(),
+      purchasePayment: purchasePayment,
+      isPendingPayment: /pending/i.test(purchasePayment),
+      initialValue: _parseDollarAmount_(row[6]),
     });
   }
   return records;
@@ -667,24 +732,35 @@ function _getProcessedMessageIds_(logSheet) {
   return map;
 }
 
-function _applyMatchToSheets_(ordersSheet, vipSheet, match, payment) {
+function _applyMatchToSheets_(ordersSheet, vipSheet, giftCardsSheet, match, payment) {
   if (ordersSheet && match.orderRows && match.orderRows.length) {
     for (let i = 0; i < match.orderRows.length; i++) {
-      ordersSheet.getRange(match.orderRows[i], 10).setValue('Paid');
+      const cell = ordersSheet.getRange(match.orderRows[i], 10);
+      const current = String(cell.getValues()[0][0] || '').trim();
+      const gcMatch = current.match(/^(?:GC|Gift\s*Cert(?:ificate)?)\s+([A-Z0-9\-]+)/i);
+      const newStatus = gcMatch
+        ? 'Paid (GC ' + gcMatch[1].toUpperCase() + ' + ' + payment.source + ')'
+        : 'Paid';
+      cell.setValue(newStatus);
     }
   }
   if (vipSheet && match.vipRow) {
     vipSheet.getRange(match.vipRow, 3).setValue('Active');
     vipSheet.getRange(match.vipRow, 4).setValue(payment.dateStr);
   }
+  if (giftCardsSheet && match.giftCardRow) {
+    giftCardsSheet.getRange(match.giftCardRow, 6).setValue('Paid (' + payment.source + ')');
+  }
 }
 
-function _applyMatchInMemory_(orderRecords, vipRecords, match, payment) {
+function _applyMatchInMemory_(orderRecords, vipRecords, giftCardRecords, match, payment) {
   for (let i = 0; i < match.orderRows.length; i++) {
     const rowNum = match.orderRows[i];
     for (let j = 0; j < orderRecords.length; j++) {
       if (orderRecords[j].rowNumber === rowNum) {
-        orderRecords[j].status = 'Paid';
+        orderRecords[j].status = orderRecords[j].isGiftCardSplit
+          ? 'Paid (GC ' + orderRecords[j].gcSerial + ' + ' + payment.source + ')'
+          : 'Paid';
         orderRecords[j].isPending = false;
         orderRecords[j].isPendingUpgrade = false;
       }
@@ -695,6 +771,14 @@ function _applyMatchInMemory_(orderRecords, vipRecords, match, payment) {
       if (vipRecords[v].rowNumber === match.vipRow) {
         vipRecords[v].status = 'Active';
         vipRecords[v].lastPaid = payment.dateStr;
+      }
+    }
+  }
+  if (match.giftCardRow && giftCardRecords) {
+    for (let g = 0; g < giftCardRecords.length; g++) {
+      if (giftCardRecords[g].rowNumber === match.giftCardRow) {
+        giftCardRecords[g].purchasePayment = 'Paid (' + payment.source + ')';
+        giftCardRecords[g].isPendingPayment = false;
       }
     }
   }
