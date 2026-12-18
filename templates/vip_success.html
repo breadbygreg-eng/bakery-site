@@ -60,6 +60,12 @@
                             <td colspan="2" style="color: #666; font-style: italic;">VIP loaf selection recorded on file</td>
                         </tr>
                     {% endif %}
+                    {% if delivery_fee_float is defined and delivery_fee_float > 0 %}
+                        <tr>
+                            <td style="color: var(--primary-brown);">12/23 Delivery Fee</td>
+                            <td class="qty-col">+${{ delivery_fee }}</td>
+                        </tr>
+                    {% endif %}
                 </tbody>
                 <tfoot>
                     <tr class="receipt-status-row">
@@ -80,12 +86,12 @@
 
         {% if (logistics is defined and logistics) or (logistics_details is defined and logistics_details and logistics_details != 'N/A') or (notes is defined and notes) %}
         <div class="details">
-            <h3>Your Pickup Details</h3>
+            <h3>{{ 'Your Delivery Details' if is_delivery is defined and is_delivery else 'Your Pickup Details' }}</h3>
             {% if logistics is defined and logistics %}
-            <p><strong>Pickup Option:</strong> {{ logistics }}</p>
+            <p><strong>{{ 'Delivery Option:' if is_delivery is defined and is_delivery else 'Pickup Option:' }}</strong> {{ logistics }}</p>
             {% endif %}
             {% if logistics_details is defined and logistics_details and logistics_details != 'N/A' %}
-            <p><strong>Window:</strong> {{ logistics_details }}</p>
+            <p><strong>{{ 'Delivery Address:' if is_delivery is defined and is_delivery else 'Window:' }}</strong> {{ logistics_details }}</p>
             {% endif %}
             {% if notes is defined and notes %}
             <p class="order-notes"><strong>Your Notes:</strong> {{ notes }}</p>
@@ -95,7 +101,7 @@
 
         {% if total_due_float > 0 %}
         <div class="upgrade-box">
-            {% if addon_total_float > 0 or extra_loaf_total_float > 0 %}
+            {% if addon_total_float > 0 or extra_loaf_total_float > 0 or (delivery_fee_float is defined and delivery_fee_float > 0) %}
             <h3>Payment Due Now: ${{ total_due }}</h3>
             <p style="margin: 0 0 8px 0;">
                 {% if has_subscription_loaf and upgrade_fee_float > 0 %}
@@ -108,6 +114,9 @@
                 {% endif %}
                 {% if addon_total_float > 0 %}
                     One-off Holiday Add-on: <strong>${{ addon_total }}</strong> (full price &mdash; not included in your subscription).
+                {% endif %}
+                {% if delivery_fee_float is defined and delivery_fee_float > 0 %}
+                    12/23 Delivery fee: <strong>${{ delivery_fee }}</strong>.
                 {% endif %}
             </p>
             <p style="margin: 0;">Please send <strong>${{ total_due }}</strong> via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>breadbygreg@gmail.com</strong>).</p>

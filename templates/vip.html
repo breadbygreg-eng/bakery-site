@@ -498,13 +498,16 @@
                 <label for="contact">Email</label>
                 <input type="email" name="contact" id="contact" required placeholder="Email associated with subscription">
 
-                <label for="logistics">Pickup Location</label>
+                <label for="logistics">Pickup / Delivery Option</label>
                 <select name="logistics" id="logistics" required onchange="toggleLogistics()">
                     <option value="" disabled selected>Select location...</option>
                     <option value="Clarksburg Resident (Pickup)">Clarksburg Resident (Pickup)</option>
                     <option value="Washington, DC 29th St NW">Washington, DC 29th St NW</option>
                     <option value="WWS (Pickup)">WWS (Pickup)</option>
                     <option value="8001 Woodmont (Front desk delivery)">8001 Woodmont (Front desk delivery)</option>
+                    {% if details.get('show_special_delivery') %}
+                    <option value="{{ details['special_delivery_option'] }}">{{ details['special_delivery_option'] }}</option>
+                    {% endif %}
                 </select>
 
                 <!-- Logistics Area Windows -->
@@ -524,6 +527,15 @@
                     <label>Woodmont Window</label>
                     <select name="woodmont_window">{% for w in details['woodmont_window_list'] %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
                 </div>
+                {% if details.get('show_special_delivery') %}
+                <div id="deliveryArea" class="logistics-area" style="border: 1px solid var(--accent-gold);">
+                    <div style="background: #fdfaf5; border-left: 3px solid var(--accent-gold); padding: 10px 12px; margin-bottom: 12px; font-size: 0.88rem; color: #4a3a32; line-height: 1.45;">
+                        <strong>Wednesday 12/23 Delivery (+$5.00):</strong> Delivery is available within <strong>10 miles of Washington Waldorf School or Clarksburg, MD</strong> &mdash; either way it is a flat <strong>$5.00</strong> added to your order.
+                    </div>
+                    <label for="deliveryAddress">Delivery Address *</label>
+                    <input type="text" id="deliveryAddress" name="delivery_address" placeholder="Street address, City, State, ZIP" autocomplete="street-address" style="margin-bottom: 0;">
+                </div>
+                {% endif %}
 
                 <label for="notes">Notes</label>
                 <textarea name="notes" id="notes" rows="2" placeholder="Vacation holds, etc."></textarea>
@@ -588,8 +600,15 @@
             });
         })();
 
+        const SPECIAL_DELIVERY_OPTION = {{ (details.get('special_delivery_option') or '') | tojson }};
+        const SPECIAL_DELIVERY_FEE = Number({{ details.get('special_delivery_fee', 5.0) | tojson }}) || 0;
         const qtySelects = document.querySelectorAll('.qty-select');
         const notice = document.getElementById('surcharge-notice');
+
+        function isSpecialDeliverySelected() {
+            const sel = document.getElementById('logistics');
+            return Boolean(sel && SPECIAL_DELIVERY_OPTION && sel.value === SPECIAL_DELIVERY_OPTION);
+        }
 
         function computeExtraDue() {
             let upgradeTotal = 0;
@@ -624,12 +643,13 @@
                 }
             }
 
-            const totalDue = Math.round((upgradeTotal + extraLoafTotal + addonTotal) * 100) / 100;
-            return { upgradeTotal, extraLoafTotal, addonTotal, totalDue };
+            const deliveryFee = isSpecialDeliverySelected() ? SPECIAL_DELIVERY_FEE : 0;
+            const totalDue = Math.round((upgradeTotal + extraLoafTotal + addonTotal + deliveryFee) * 100) / 100;
+            return { upgradeTotal, extraLoafTotal, addonTotal, deliveryFee, totalDue };
         }
 
         function updateExtraNotice() {
-            const { upgradeTotal, extraLoafTotal, addonTotal, totalDue } = computeExtraDue();
+            const { upgradeTotal, extraLoafTotal, addonTotal, deliveryFee, totalDue } = computeExtraDue();
             if (totalDue <= 0) {
                 notice.style.display = 'none';
                 notice.innerHTML = '';
@@ -639,6 +659,7 @@
             if (upgradeTotal > 0) parts.push('<strong>$' + upgradeTotal.toFixed(2) + '</strong> Multi-grain upgrade');
             if (extraLoafTotal > 0) parts.push('<strong>$' + extraLoafTotal.toFixed(2) + '</strong> extra loaf(s) (1 loaf included in VIP; additional loaves billed at retail)');
             if (addonTotal > 0) parts.push('<strong>$' + addonTotal.toFixed(2) + '</strong> Holiday Add-on (full price, not included in subscription)');
+            if (deliveryFee > 0) parts.push('<strong>$' + deliveryFee.toFixed(2) + '</strong> 12/23 delivery fee');
             notice.innerHTML =
                 '<strong>Additional Payment Due: $' + totalDue.toFixed(2) + '</strong><br>' +
                 parts.join(' + ') + '. Please Venmo <strong>$' + totalDue.toFixed(2) + '</strong> to <strong>@aiarabakery</strong> (or Zelle <strong>breadbygreg@gmail.com</strong>).';
@@ -652,10 +673,18 @@
         function toggleLogistics() {
             const val = document.getElementById('logistics').value;
             document.querySelectorAll('.logistics-area').forEach(el => el.style.display = 'none');
+            const deliveryInput = document.getElementById('deliveryAddress');
+            if (deliveryInput) deliveryInput.required = false;
             if (val === 'Clarksburg Resident (Pickup)') document.getElementById('pickupArea').style.display = 'block';
             if (val === 'Washington, DC 29th St NW') document.getElementById('dcArea').style.display = 'block';
             if (val === 'WWS (Pickup)') document.getElementById('schoolArea').style.display = 'block';
             if (val === '8001 Woodmont (Front desk delivery)') document.getElementById('woodmontArea').style.display = 'block';
+            if (SPECIAL_DELIVERY_OPTION && val === SPECIAL_DELIVERY_OPTION) {
+                const deliveryArea = document.getElementById('deliveryArea');
+                if (deliveryArea) deliveryArea.style.display = 'block';
+                if (deliveryInput) deliveryInput.required = true;
+            }
+            updateExtraNotice();
         }
 
         document.getElementById('vipForm').onsubmit = function() {
@@ -667,6 +696,14 @@
                 }
             });
             if (summary.length === 0) { alert("Please select at least one item!"); return false; }
+            if (isSpecialDeliverySelected()) {
+                const addr = document.getElementById('deliveryAddress');
+                if (!addr || !addr.value.trim()) {
+                    alert("Please enter your delivery address!");
+                    if (addr) addr.focus();
+                    return false;
+                }
+            }
             const { totalDue } = computeExtraDue();
             if (totalDue > 0 && !confirm("Additional payment of $" + totalDue.toFixed(2) + " is due via Venmo (@aiarabakery) or Zelle (breadbygreg@gmail.com). Continue?")) {
                 return false;

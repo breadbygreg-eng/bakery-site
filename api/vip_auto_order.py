@@ -574,7 +574,7 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
                     last_loaf = normalize_single_vip_loaf(latest_order["loaf"])
                     if last_loaf and not dry_run and COL_LAST_LOAF in header_map:
                         subs_ws.update_cell(row_idx, header_map[COL_LAST_LOAF], last_loaf)
-                if not last_delivery and latest_order["logistics"]:
+                if not last_delivery and latest_order["logistics"] in LOGISTICS_SETTING_KEYS:
                     last_delivery = latest_order["logistics"]
                     if not dry_run and COL_LAST_DELIVERY in header_map:
                         subs_ws.update_cell(row_idx, header_map[COL_LAST_DELIVERY], last_delivery)

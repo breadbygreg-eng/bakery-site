@@ -627,3 +627,50 @@ test('payment_watcher activates multi-card suffixed Gift Card batch purchase fro
   assert.equal(giftCardsSheet.rows[2][5], 'Paid (Venmo)');
 });
 
+test('payment_watcher matches regular ($16) and VIP ($5 / $9) 12/23 delivery orders automatically', () => {
+  const ordersSheet = new FakeSheet('Orders', [
+    ['Time Stamp', 'Name', 'Contact', 'Order Summary', 'Logistics Choice', 'Details', 'Subscription', 'Notes', 'Order Total', 'Payment Status'],
+    ['12/18/2026 18:10:00', 'Alex Rivera', 'alex@example.com', '1x Country Bread - Large', 'Delivery - Wednesday 12/23 (+$5)', '123 Maple Ln, Clarksburg, MD 20871', 'No', '', '$16.00', 'Pending'],
+    ['12/18/2026 18:12:00', 'Drew Sample', 'dsample@washingtonwaldorf.org', '1x Country Bread - Large (Large)', 'Delivery - Wednesday 12/23 (+$5)', '4800 Sangamore Rd, Bethesda, MD 20816', 'Yes (VIP)', '', 'VIP + $5.00', 'Paid (Pending $5.00)'],
+    ['12/18/2026 18:15:00', 'Enrique Gallego', 'enriquegallegoros@gmail.com', '1x Multi-grain Sandwich Loaf (Large)', 'Delivery - Wednesday 12/23 (+$5)', '8001 Woodmont Ave, Bethesda, MD 20814', 'Yes (VIP)', '', 'VIP + $9.00', 'Paid (Pending $9.00)'],
+  ]);
+  const vipSheet = new FakeSheet('Bread Subscriptions', [
+    ['Name', 'Email', 'Status', 'Last Date Paid'],
+    ['Drew Sample', 'dsample@washingtonwaldorf.org', 'Active', '12/01/2026'],
+    ['Enrique Gallego', 'enriquegallegoros@gmail.com', 'Active', '12/01/2026'],
+  ]);
+  const messages = [
+    {
+      id: 'deliv-reg-16',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Alex Rivera paid you $16.00',
+      date: new Date('2026-12-18T19:00:00Z'),
+      body: 'Alex Rivera paid You\nBread + delivery\nTransfer Date and Amount: + $16.00',
+    },
+    {
+      id: 'deliv-vip-5',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Andrew Sample paid you $5.00',
+      date: new Date('2026-12-18T19:05:00Z'),
+      body: 'Andrew Sample paid You\n12/23 delivery\nTransfer Date and Amount: + $5.00',
+    },
+    {
+      id: 'deliv-vip-9',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Enrique Gallego paid you $9.00',
+      date: new Date('2026-12-18T19:10:00Z'),
+      body: 'Enrique Gallego paid You\nMultigrain + delivery\nTransfer Date and Amount: + $9.00',
+    },
+  ];
+
+  const ss = new FakeSpreadsheet([ordersSheet, vipSheet]);
+  const env = loadWatcherSandbox({ messages, spreadsheet: ss });
+  const res = env.api.watchPaymentEmails();
+
+  assert.equal(res.matched.length, 3);
+  assert.equal(ordersSheet.rows[1][9], 'Paid');
+  assert.equal(ordersSheet.rows[2][9], 'Paid');
+  assert.equal(ordersSheet.rows[3][9], 'Paid');
+});
+
+

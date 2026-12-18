@@ -23,12 +23,44 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 app = Flask(__name__, template_folder='../templates', static_folder=STATIC_DIR, static_url_path='/static')
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 86400
 
+# --- TEMPORARY 12/23 DELIVERY PROMO (active through Mon 12/21/2026 11:59 PM ET) ---
+SPECIAL_DELIVERY_OPTION = "Delivery - Wednesday 12/23 (+$5)"
+SPECIAL_DELIVERY_FEE = 5.00
+SPECIAL_DELIVERY_EXPIRES_AT = datetime(2026, 12, 22, 0, 0, 0, tzinfo=ZoneInfo("America/New_York"))
+
+
+def is_special_delivery(logistics_choice):
+    """Return True when the customer selected the temporary 12/23 delivery option."""
+    return (logistics_choice or "").strip() == SPECIAL_DELIVERY_OPTION
+
+
+def is_special_delivery_available(now_ny=None):
+    """Return True while the temporary 12/23 delivery option is within its 3-day ordering window."""
+    current = now_ny or datetime.now(ZoneInfo("America/New_York"))
+    return current < SPECIAL_DELIVERY_EXPIRES_AT
+
+
+def get_delivery_fee(logistics_choice):
+    """Return the flat $5.00 delivery fee when the 12/23 delivery option is selected."""
+    return SPECIAL_DELIVERY_FEE if is_special_delivery(logistics_choice) else 0.0
+
+
+def apply_special_delivery_context(settings, now_ny=None):
+    """Attach temporary 12/23 delivery flags to template context only while within the active window."""
+    active = is_special_delivery_available(now_ny)
+    settings['show_special_delivery'] = active
+    settings['special_delivery_option'] = SPECIAL_DELIVERY_OPTION if active else ''
+    settings['special_delivery_fee'] = SPECIAL_DELIVERY_FEE if active else 0.0
+    return settings
+
+
 # --- LOGISTICS MAPPING ---
 LOGISTICS_MAP = {
     'Clarksburg Resident (Pickup)': 'pickup_window',
     'Washington, DC 29th St NW': 'dc_pickup_window',
     'WWS (Pickup)': 'wws_pickup_window',
-    '8001 Woodmont (Front desk delivery)': 'woodmont_window'
+    '8001 Woodmont (Front desk delivery)': 'woodmont_window',
+    SPECIAL_DELIVERY_OPTION: 'delivery_address',
 }
 
 def resolve_photo_url(photo_value):
@@ -141,7 +173,7 @@ def _parse_float_price(value):
     except (ValueError, TypeError):
         return 0.0
 
-def calculate_vip_order_pricing(order_summary, menu_items):
+def calculate_vip_order_pricing(order_summary, menu_items, delivery_fee=0.0):
     """
     Split a VIP portal order into:
     - 1 included subscription loaf per bake ($0, or +$4.00 upgrade if Multi-grain).
@@ -149,6 +181,7 @@ def calculate_vip_order_pricing(order_summary, menu_items):
       giving the customer the highest savings (retail_price - upgrade_fee).
     - Additional loaves beyond the 1 included loaf: charged at full retail price.
     - Add-on items (Menu VIP='Add-on'): charged at full retail price with NO VIP discount.
+    - Optional one-off delivery fee (e.g. $5.00 for temporary 12/23 delivery).
     """
     menu_by_name = {
         str(m.get("Item Name", "")).strip().lower(): m
@@ -228,7 +261,8 @@ def calculate_vip_order_pricing(order_summary, menu_items):
                 "line_total": entry["line_total"],
             })
 
-    total_due = round(addon_total + extra_loaf_total + upgrade_fee, 2)
+    delivery_fee_amt = round(max(0.0, float(delivery_fee or 0.0)), 2)
+    total_due = round(addon_total + extra_loaf_total + upgrade_fee + delivery_fee_amt, 2)
     has_sub_loaf = len(subscription_items) > 0
     sub_summary = ", ".join(i["display"] for i in subscription_items)
 
@@ -237,7 +271,7 @@ def calculate_vip_order_pricing(order_summary, menu_items):
         payment_status = "Paid"
     elif has_sub_loaf and total_due > 0:
         order_total_label = f"VIP + ${total_due:.2f}"
-        if addon_total == 0 and extra_loaf_total == 0 and upgrade_fee == 4.00:
+        if addon_total == 0 and extra_loaf_total == 0 and delivery_fee_amt == 0 and upgrade_fee == 4.00:
             payment_status = "Paid (Pending $4)"
         else:
             payment_status = f"Paid (Pending ${total_due:.2f})"
@@ -254,6 +288,7 @@ def calculate_vip_order_pricing(order_summary, menu_items):
         "extra_loaf_total": extra_loaf_total,
         "addon_total": addon_total,
         "upgrade_fee": upgrade_fee,
+        "delivery_fee": delivery_fee_amt,
         "total_due": total_due,
         "order_total_label": order_total_label,
         "payment_status": payment_status,
@@ -621,8 +656,10 @@ def apply_gift_card_to_order(
     }
 
 
-def calculate_regular_order_total(order_summary, menu_items, fallback_total="0.00"):
-    """Recompute regular checkout order total server-side from Menu prices when available."""
+def calculate_regular_order_total(order_summary, menu_items, fallback_total="0.00", delivery_fee=0.0):
+    """Recompute regular checkout order total server-side from Menu prices + optional delivery fee."""
+    delivery_amt = round(max(0.0, float(delivery_fee or 0.0)), 2)
+    fallback_amt = round(_parse_float_price(fallback_total), 2)
     menu_by_name = {
         str(m.get("Item Name", "")).strip().lower(): _parse_float_price(m.get("Price", 0))
         for m in (menu_items or [])
@@ -630,15 +667,15 @@ def calculate_regular_order_total(order_summary, menu_items, fallback_total="0.0
     }
     parsed = parse_order_items(order_summary)
     if not parsed or not menu_by_name:
-        return round(_parse_float_price(fallback_total), 2)
+        return max(fallback_amt, delivery_amt)
     computed = 0.0
     for item in parsed:
         key = item["name"].strip().lower()
         if key not in menu_by_name:
-            return round(_parse_float_price(fallback_total), 2)
+            return max(fallback_amt, delivery_amt)
         qty = int(item["qty"]) if str(item.get("qty", "")).isdigit() else 1
         computed = round(computed + menu_by_name[key] * qty, 2)
-    return computed if computed > 0 else round(_parse_float_price(fallback_total), 2)
+    return round(computed + delivery_amt, 2) if computed > 0 else max(fallback_amt, delivery_amt)
 
 def format_currency(value, default="0.00"):
     """Format a currency amount safely to two decimal places."""
@@ -677,7 +714,7 @@ def build_receipt_rows_html(order_items):
     return "".join(rows)
 
 def build_pickup_details_html(logistics="", logistics_details="", notes=""):
-    """Render the customer's selected pickup option, window, and notes for email HTML."""
+    """Render the customer's selected pickup/delivery option, window/address, and notes for email HTML."""
     clean_logistics = (logistics or "").strip()
     clean_window = (logistics_details or "").strip()
     if clean_window.upper() == "N/A":
@@ -687,14 +724,19 @@ def build_pickup_details_html(logistics="", logistics_details="", notes=""):
     if not any([clean_logistics, clean_window, clean_notes]):
         return ""
 
+    delivery_selected = is_special_delivery(clean_logistics)
+    heading = "Your Delivery Details" if delivery_selected else "Your Pickup Details"
+    option_label = "Delivery Option" if delivery_selected else "Pickup Option"
+    detail_label = "Delivery Address" if delivery_selected else "Window"
+
     lines = []
     if clean_logistics:
         lines.append(
-            f'<p style="margin:0 0 6px 0;"><strong>Pickup Option:</strong> {html.escape(clean_logistics)}</p>'
+            f'<p style="margin:0 0 6px 0;"><strong>{option_label}:</strong> {html.escape(clean_logistics)}</p>'
         )
     if clean_window:
         lines.append(
-            f'<p style="margin:0 0 6px 0;"><strong>Window:</strong> {html.escape(clean_window)}</p>'
+            f'<p style="margin:0 0 6px 0;"><strong>{detail_label}:</strong> {html.escape(clean_window)}</p>'
         )
     if clean_notes:
         safe_notes = html.escape(clean_notes).replace("\n", "<br>")
@@ -705,7 +747,7 @@ def build_pickup_details_html(logistics="", logistics_details="", notes=""):
     return (
         '<div style="background:#fdfaf5;padding:16px 20px;border-left:4px solid #d4a373;'
         'border-radius:4px;margin:20px 0;font-size:0.95em;color:#333;">'
-        '<h3 style="margin:0 0 10px 0;color:#5d4037;font-size:1.05em;">Your Pickup Details</h3>'
+        f'<h3 style="margin:0 0 10px 0;color:#5d4037;font-size:1.05em;">{heading}</h3>'
         + "".join(lines)
         + '</div>'
     )
@@ -747,14 +789,23 @@ def send_bakery_email(
     gc_remaining=None,
     amount_due=None,
     gc_error="",
+    delivery_fee=0.0,
 ):
     _, _, deadline_text = get_bake_settings()
     formatted_total = format_currency(total)
+    delivery_amt = round(max(0.0, float(delivery_fee or 0.0)), 2)
     gc_applied_amt = round(float(gc_applied or 0.0), 2)
     due_amt = round(float(amount_due), 2) if amount_due is not None else round(_parse_float_price(formatted_total), 2)
     formatted_due = f"{due_amt:.2f}"
     order_items = parse_order_items(order_summary)
     receipt_rows = build_receipt_rows_html(order_items)
+    if delivery_amt > 0:
+        receipt_rows += (
+            '<tr>'
+            '<td style="padding:8px 0;border-bottom:1px solid #ece4d8;color:#5d4037;">12/23 Delivery Fee</td>'
+            f'<td style="padding:8px 0;border-bottom:1px solid #ece4d8;text-align:right;color:#5d4037;font-weight:bold;white-space:nowrap;">+${delivery_amt:.2f}</td>'
+            '</tr>'
+        )
     pickup_details_html = build_pickup_details_html(logistics, logistics_details, notes)
     safe_name = html.escape(name.strip()) if name else ""
     safe_recipient = html.escape((recipient or "").strip())
@@ -880,6 +931,7 @@ def send_vip_email(
     addon_total=0.0,
     extra_loaf_total=0.0,
     upgrade_fee=None,
+    delivery_fee=0.0,
     total_due=None,
     has_subscription_loaf=True,
 ):
@@ -891,7 +943,15 @@ def send_vip_email(
     addon_amt = float(addon_total or 0.0)
     extra_loaf_amt = float(extra_loaf_total or 0.0)
     upgrade_amt = float(upgrade_fee) if upgrade_fee is not None else (4.00 if has_premium else 0.0)
-    due_amt = float(total_due) if total_due is not None else round(addon_amt + extra_loaf_amt + upgrade_amt, 2)
+    delivery_amt = round(max(0.0, float(delivery_fee or 0.0)), 2)
+    due_amt = float(total_due) if total_due is not None else round(addon_amt + extra_loaf_amt + upgrade_amt + delivery_amt, 2)
+    if delivery_amt > 0:
+        receipt_rows += (
+            '<tr>'
+            '<td style="padding:8px 0;border-bottom:1px solid #ece4d8;color:#5d4037;">12/23 Delivery Fee</td>'
+            f'<td style="padding:8px 0;border-bottom:1px solid #ece4d8;text-align:right;color:#5d4037;font-weight:bold;white-space:nowrap;">+${delivery_amt:.2f}</td>'
+            '</tr>'
+        )
     intro_paragraph = intro_html or "Your VIP order for this week is locked in. We've added it to the bake list!"
 
     if has_subscription_loaf and due_amt == 0:
@@ -901,7 +961,7 @@ def send_vip_email(
                 <p style="margin:0;"><strong>Status:</strong> Your loaf is covered by your monthly VIP subscription &mdash; no additional payment is due. We'll see you at pickup!</p>
             </div>
         """
-    elif addon_amt > 0 or extra_loaf_amt > 0:
+    elif addon_amt > 0 or extra_loaf_amt > 0 or delivery_amt > 0:
         formatted_due = f"{due_amt:.2f}"
         status_label = f"VIP + ${formatted_due} Due" if has_subscription_loaf else f"${formatted_due} Due"
         status_cell_html = f'<td style="padding:12px 0 0 0;text-align:right;font-weight:bold;color:#9b2c2c;">{status_label}</td>'
@@ -914,6 +974,8 @@ def send_vip_email(
             breakdown_parts.append(f"Additional loaf(s) (${extra_loaf_amt:.2f}, retail price &mdash; 1 loaf/week included in VIP)")
         if addon_amt > 0:
             breakdown_parts.append(f"Holiday Add-on (${addon_amt:.2f}, full price &mdash; not included in subscription)")
+        if delivery_amt > 0:
+            breakdown_parts.append(f"12/23 Delivery (${delivery_amt:.2f})")
         breakdown_text = " + ".join(breakdown_parts)
         upgrade_notice = f"""
             <div style="background:#fff5f5;padding:18px;border:1px solid #feb2b2;border-left:4px solid #c53030;border-radius:4px;margin:20px 0;color:#9b2c2c;">
@@ -993,6 +1055,7 @@ def home():
         settings['Formatted Deadline'] = deadline_text
         time_until_deadline = deadline_dt - now_ny
         settings['is_closing_soon'] = timedelta(hours=0) < time_until_deadline <= timedelta(hours=6)
+        apply_special_delivery_context(settings, now_ny)
         if now_ny > deadline_dt and settings.get('Store Status') != 'Closed':
             settings['Store Status'] = 'Pre-Order'
         for key, set_key in [('window_list', 'Pickup Windows'), ('dc_window_list', 'DC Pickup Windows'), 
@@ -1030,18 +1093,26 @@ def submit():
         settings = get_settings_dict(sheet)
         _, deadline_dt, _ = _parse_bake_dates(settings) if settings.get('Next Bake Date') else get_bake_settings()
         is_late = timestamp > deadline_dt
-        logistics_choice = request.form.get('logistics', '')
+        logistics_choice = (request.form.get('logistics') or '').strip()
+        delivery_fee = get_delivery_fee(logistics_choice)
         field_key = LOGISTICS_MAP.get(logistics_choice)
-        logistics_details = request.form.get(field_key, 'N/A') if field_key else "N/A"
+        logistics_details = (request.form.get(field_key, 'N/A') if field_key else "N/A").strip()
+        if is_special_delivery(logistics_choice) and not logistics_details:
+            return "Please go back and enter your delivery address for 12/23 delivery.", 400
         notes = (request.form.get('notes') or '').strip()
         is_subscribing = "Yes" if request.form.get('subscription') else "No"
 
-        # Server-side order total check (protects gift card deductions against tampering)
+        # Server-side order total check (protects gift card deductions and delivery fee against tampering)
         try:
             menu_items = sheet.worksheet("Menu").get_all_records()
         except Exception:
             menu_items = []
-        order_total_float = calculate_regular_order_total(order_summary, menu_items, fallback_total=submitted_total)
+        order_total_float = calculate_regular_order_total(
+            order_summary,
+            menu_items,
+            fallback_total=submitted_total,
+            delivery_fee=delivery_fee,
+        )
         order_total = f"{order_total_float:.2f}"
 
         raw_gc_code = (request.form.get('gift_card_code') or '').strip()
@@ -1109,6 +1180,7 @@ def submit():
             gc_remaining=gc_result["balance_after"],
             amount_due=gc_result["amount_due"],
             gc_error=gc_result["error"],
+            delivery_fee=delivery_fee,
         )
         if is_subscribing == "Yes":
             send_subscription_email("Welcome to the VIP Roster!", contact, name)
@@ -1116,6 +1188,7 @@ def submit():
             'name': name,
             'total': order_total,
             'amount_due': f"{gc_result['amount_due']:.2f}",
+            'delivery_fee': f"{delivery_fee:.2f}",
             'order_summary': order_summary,
             'logistics': logistics_choice,
             'logistics_details': logistics_details,
@@ -1186,7 +1259,9 @@ def early_access():
         visible_items = enrich_menu_items([i for i in items if i.get('Status') == 'Active'])
         settings = {i['Setting Name']: i['Value'] for i in sheet.worksheet("Settings").get_all_records() if i.get('Setting Name')}
         bake_dt, _, deadline_text = get_bake_settings()
+        now_ny = datetime.now(ZoneInfo('America/New_York'))
         settings['Formatted Bake Date'], settings['Formatted Deadline'], settings['Store Status'] = f"{bake_dt.strftime('%B')} {bake_dt.day}", deadline_text, 'Open'
+        apply_special_delivery_context(settings, now_ny)
         for key, set_key in [('window_list', 'Pickup Windows'), ('dc_window_list', 'DC Pickup Windows'), 
                              ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
             if settings.get(set_key): settings[key] = [w.strip() for w in settings[set_key].split(',')]
@@ -1202,7 +1277,9 @@ def vip():
         addon_items = [i for i in all_active if is_vip_addon_item(i)]
         settings = {i['Setting Name']: i['Value'] for i in sheet.worksheet("Settings").get_all_records() if i.get('Setting Name')}
         bake_dt, _, _ = get_bake_settings()
+        now_ny = datetime.now(ZoneInfo('America/New_York'))
         settings['Next Bake Date'] = f"{bake_dt.strftime('%B')} {bake_dt.day}"
+        apply_special_delivery_context(settings, now_ny)
         for key, set_key in [('window_list', 'Pickup Windows'), ('dc_window_list', 'DC Pickup Windows'), 
                              ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
             if settings.get(set_key): settings[key] = [w.strip() for w in settings[set_key].split(',')]
@@ -1215,9 +1292,15 @@ def vip_submit():
         if request.form.get('website_url'): return redirect(url_for('home'))
         name, contact = request.form.get('name'), request.form.get('contact').strip().lower()
         base_summary = request.form.get('order_summary', '')
+        logistics_choice = (request.form.get('logistics') or '').strip()
+        delivery_fee = get_delivery_fee(logistics_choice)
+        field_key = LOGISTICS_MAP.get(logistics_choice)
+        logistics_details = (request.form.get(field_key, 'N/A') if field_key else 'N/A').strip()
+        if is_special_delivery(logistics_choice) and not logistics_details:
+            return "Please go back and enter your delivery address for 12/23 delivery.", 400
         timestamp, sheet = datetime.now(ZoneInfo('America/New_York')), get_sheet()
         menu_items = sheet.worksheet("Menu").get_all_records()
-        pricing = calculate_vip_order_pricing(base_summary, menu_items)
+        pricing = calculate_vip_order_pricing(base_summary, menu_items, delivery_fee=delivery_fee)
 
         loaf_size = "[SIZE UNKNOWN]"
         try:
@@ -1228,9 +1311,6 @@ def vip_submit():
         except: pass
 
         order_summary = f"{base_summary} ({loaf_size})" if pricing["has_subscription_loaf"] else base_summary
-        logistics_choice = request.form.get('logistics', '')
-        field_key = LOGISTICS_MAP.get(logistics_choice)
-        logistics_details = request.form.get(field_key, 'N/A') if field_key else 'N/A'
         notes = (request.form.get('notes') or '').strip()
         sheet.worksheet("Orders").append_row([
             timestamp.strftime("%m/%d/%Y %H:%M:%S"),
@@ -1245,10 +1325,11 @@ def vip_submit():
             pricing["payment_status"],
         ], value_input_option='USER_ENTERED')
 
-        # Record ONLY the subscription loaf (never one-off holiday add-ons) in Last Loaf tracker
+        # Record ONLY the subscription loaf (never one-off holiday add-ons or temporary 12/23 delivery) in Last Loaf tracker
         if pricing["has_subscription_loaf"] and pricing["subscription_summary"]:
             try:
-                vip_auto_order.record_vip_last_order(sheet, contact, pricing["subscription_summary"], logistics_choice)
+                standing_logistics = "" if is_special_delivery(logistics_choice) else logistics_choice
+                vip_auto_order.record_vip_last_order(sheet, contact, pricing["subscription_summary"], standing_logistics)
             except Exception as loe:
                 print(f"Last Loaf Tracker Error: {loe}")
 
@@ -1263,6 +1344,7 @@ def vip_submit():
             addon_total=pricing["addon_total"],
             extra_loaf_total=pricing["extra_loaf_total"],
             upgrade_fee=pricing["upgrade_fee"],
+            delivery_fee=pricing["delivery_fee"],
             total_due=pricing["total_due"],
             has_subscription_loaf=pricing["has_subscription_loaf"],
         )
@@ -1276,6 +1358,7 @@ def vip_submit():
             addon_total=f"{pricing['addon_total']:.2f}",
             extra_loaf_total=f"{pricing['extra_loaf_total']:.2f}",
             upgrade_fee=f"{pricing['upgrade_fee']:.2f}",
+            delivery_fee=f"{pricing['delivery_fee']:.2f}",
             total_due=f"{pricing['total_due']:.2f}",
             has_sub="1" if pricing["has_subscription_loaf"] else "0",
         ))
@@ -1380,6 +1463,10 @@ def success():
     order_items = parse_order_items(order_summary)
     logistics = request.args.get('logistics', '').strip()
     logistics_details = request.args.get('logistics_details', '').strip()
+    delivery_fee_float = _parse_float_price(
+        request.args.get('delivery_fee', f"{get_delivery_fee(logistics):.2f}")
+    )
+    is_delivery = is_special_delivery(logistics)
     notes = request.args.get('notes', '').strip()
     is_late = request.args.get('is_late') == 'True'
     details = get_settings_dict()
@@ -1390,6 +1477,9 @@ def success():
         total=total,
         amount_due=amount_due,
         amount_due_float=amount_due_float,
+        delivery_fee=f"{delivery_fee_float:.2f}",
+        delivery_fee_float=delivery_fee_float,
+        is_delivery=is_delivery,
         gc_serial=gc_serial,
         gc_applied=f"{gc_applied_float:.2f}",
         gc_applied_float=gc_applied_float,
@@ -1419,11 +1509,15 @@ def vip_success():
     upgrade_fee_float = _parse_float_price(
         request.args.get('upgrade_fee', '4.00' if has_premium else '0')
     )
+    delivery_fee_float = _parse_float_price(
+        request.args.get('delivery_fee', f"{get_delivery_fee(logistics):.2f}")
+    )
+    is_delivery = is_special_delivery(logistics)
     total_due_arg = request.args.get('total_due')
     total_due_float = (
         _parse_float_price(total_due_arg)
         if total_due_arg is not None
-        else round(addon_total_float + extra_loaf_total_float + upgrade_fee_float, 2)
+        else round(addon_total_float + extra_loaf_total_float + upgrade_fee_float + delivery_fee_float, 2)
     )
     has_subscription_loaf = request.args.get('has_sub', '1') != '0'
     return render_template(
@@ -1433,6 +1527,7 @@ def vip_success():
         order_items=order_items,
         logistics=logistics,
         logistics_details=logistics_details,
+        is_delivery=is_delivery,
         notes=notes,
         has_premium=has_premium,
         addon_total=f"{addon_total_float:.2f}",
@@ -1441,6 +1536,8 @@ def vip_success():
         extra_loaf_total_float=extra_loaf_total_float,
         upgrade_fee=f"{upgrade_fee_float:.2f}",
         upgrade_fee_float=upgrade_fee_float,
+        delivery_fee=f"{delivery_fee_float:.2f}",
+        delivery_fee_float=delivery_fee_float,
         total_due=f"{total_due_float:.2f}",
         total_due_float=total_due_float,
         has_subscription_loaf=has_subscription_loaf,

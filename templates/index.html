@@ -485,11 +485,14 @@
                     </div>
 
                     <select name="logistics" id="logistics" required onchange="toggleLogistics()">
-                        <option value="" disabled selected>Select Pickup Location...</option>
+                        <option value="" disabled selected>Select Pickup / Delivery Option...</option>
                         <option value="Clarksburg Resident (Pickup)">Clarksburg Resident (Pickup)</option>
                         <option value="Washington, DC 29th St NW">Washington, DC 29th St NW</option>
                         <option value="WWS (Pickup)">WWS (Pickup)</option>
                         <option value="8001 Woodmont (Front desk delivery)">8001 Woodmont (Front desk delivery)</option>
+                        {% if details.get('show_special_delivery') %}
+                        <option value="{{ details['special_delivery_option'] }}">{{ details['special_delivery_option'] }}</option>
+                        {% endif %}
                     </select>
 
                     <!-- Clarksburg -->
@@ -516,6 +519,17 @@
                         <select name="woodmont_window">{% for w in details['woodmont_window_list'] %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
                     </div>
 
+                    {% if details.get('show_special_delivery') %}
+                    <!-- Temporary 12/23 Delivery -->
+                    <div id="deliveryArea" style="display:none; margin-top: 12px; margin-bottom: 15px; background: #fff; padding: 14px; border-radius: 4px; border: 1px solid var(--accent-gold);">
+                        <div style="background: #fdfaf5; border-left: 3px solid var(--accent-gold); padding: 10px 12px; margin-bottom: 12px; font-size: 0.88rem; color: #4a3a32; line-height: 1.45;">
+                            <strong>Wednesday 12/23 Delivery (+$5.00):</strong> Delivery is available within <strong>10 miles of Washington Waldorf School or Clarksburg, MD</strong> &mdash; either way it is a flat <strong>$5.00</strong> added to your order.
+                        </div>
+                        <label for="deliveryAddress">Delivery Address *</label>
+                        <input type="text" id="deliveryAddress" name="delivery_address" placeholder="Street address, City, State, ZIP" autocomplete="street-address" style="margin-bottom: 0;">
+                    </div>
+                    {% endif %}
+
                     <div style="margin: 15px 0 15px 0;">
                         <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px;">
                             <label for="giftCardCode" style="margin:0;">Gift Certificate Code <span style="font-weight:normal; color:#777;">(optional)</span></label>
@@ -525,6 +539,7 @@
                     </div>
 
                     <textarea name="notes" rows="2" placeholder="Notes (optional)"></textarea>
+                    <div id="liveTotalBar" style="display:none; margin-bottom: 15px; padding: 12px 14px; background: #fff; border: 1px solid var(--accent-gold); border-left: 4px solid var(--primary-brown); border-radius: 4px; font-size: 0.95rem; color: var(--primary-brown);"></div>
                     <button type="submit" id="submitBtn">Submit Order</button>
                 </form>
             {% endif %}
@@ -611,6 +626,43 @@
             });
         })();
 
+        const SPECIAL_DELIVERY_OPTION = {{ (details.get('special_delivery_option') or '') | tojson }};
+        const SPECIAL_DELIVERY_FEE = Number({{ details.get('special_delivery_fee', 5.0) | tojson }}) || 0;
+
+        function isSpecialDeliverySelected() {
+            const sel = document.getElementById('logistics');
+            return Boolean(sel && SPECIAL_DELIVERY_OPTION && sel.value === SPECIAL_DELIVERY_OPTION);
+        }
+
+        function updateLiveTotal() {
+            const bar = document.getElementById('liveTotalBar');
+            if (!bar) return;
+            let itemsTotal = 0;
+            let itemCount = 0;
+            document.querySelectorAll('.qty-select').forEach(s => {
+                const qty = parseInt(s.value) || 0;
+                if (qty > 0) {
+                    itemCount += qty;
+                    itemsTotal += qty * (parseFloat(s.getAttribute('data-price')) || 0);
+                }
+            });
+            const deliveryFee = isSpecialDeliverySelected() ? SPECIAL_DELIVERY_FEE : 0;
+            const grandTotal = itemsTotal + deliveryFee;
+            if (itemCount === 0 && deliveryFee === 0) {
+                bar.style.display = 'none';
+                bar.innerHTML = '';
+                return;
+            }
+            if (itemCount === 0 && deliveryFee > 0) {
+                bar.innerHTML = '<strong>12/23 Delivery selected:</strong> +$' + deliveryFee.toFixed(2) + ' will be added to your order total.';
+            } else if (deliveryFee > 0) {
+                bar.innerHTML = '<strong>Estimated Total: $' + grandTotal.toFixed(2) + '</strong> <span style="color:#666;font-size:0.88rem;">(Bread: $' + itemsTotal.toFixed(2) + ' + $' + deliveryFee.toFixed(2) + ' delivery)</span>';
+            } else {
+                bar.innerHTML = '<strong>Estimated Total: $' + grandTotal.toFixed(2) + '</strong>';
+            }
+            bar.style.display = 'block';
+        }
+
         function toggleLogistics() {
             const val = document.getElementById('logistics').value;
             
@@ -619,13 +671,26 @@
             document.getElementById('dcArea').style.display = 'none';
             document.getElementById('schoolArea').style.display = 'none';
             document.getElementById('woodmontArea').style.display = 'none';
+            const deliveryArea = document.getElementById('deliveryArea');
+            const deliveryInput = document.getElementById('deliveryAddress');
+            if (deliveryArea) deliveryArea.style.display = 'none';
+            if (deliveryInput) deliveryInput.required = false;
 
             // Show the relevant one
             if (val === 'Clarksburg Resident (Pickup)') document.getElementById('pickupArea').style.display = 'block';
             if (val === 'Washington, DC 29th St NW') document.getElementById('dcArea').style.display = 'block';
             if (val === 'WWS (Pickup)') document.getElementById('schoolArea').style.display = 'block';
             if (val === '8001 Woodmont (Front desk delivery)') document.getElementById('woodmontArea').style.display = 'block';
+            if (SPECIAL_DELIVERY_OPTION && val === SPECIAL_DELIVERY_OPTION && deliveryArea) {
+                deliveryArea.style.display = 'block';
+                if (deliveryInput) deliveryInput.required = true;
+            }
+            updateLiveTotal();
         }
+
+        document.querySelectorAll('.qty-select').forEach(s => {
+            s.addEventListener('change', updateLiveTotal);
+        });
 
         function openSubModal(e) { e.preventDefault(); document.getElementById('subModal').style.display = 'flex'; }
         function closeSubModal() { document.getElementById('subModal').style.display = 'none'; }
@@ -649,6 +714,15 @@
                 }
             });
             if (summary.length === 0) { alert("Select bread first!"); return false; }
+            if (isSpecialDeliverySelected()) {
+                const addr = document.getElementById('deliveryAddress');
+                if (!addr || !addr.value.trim()) {
+                    alert("Please enter your delivery address!");
+                    if (addr) addr.focus();
+                    return false;
+                }
+                total += SPECIAL_DELIVERY_FEE;
+            }
             document.getElementById('orderSummary').value = summary.join(", ");
             document.getElementById('orderTotal').value = total.toFixed(2);
             document.getElementById('submitBtn').disabled = true;
