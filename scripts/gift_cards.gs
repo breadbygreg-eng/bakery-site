@@ -23,22 +23,44 @@
 const GC_REGISTRY_SHEET_NAME = 'Gift Cards';
 const GC_LOG_SHEET_NAME = 'Gift Card Log';
 const GC_SERIAL_PREFIX = 'AB-';
-const GC_SERIAL_PAD = 3; // AB-001, AB-002, ...
+const GC_SERIAL_PAD = 3; // AB-001..AB-010 (legacy), AB-011-XXXX+ (suffixed)
+const GC_SUFFIX_MIN_NUMBER = 11;
+const GC_SUFFIX_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // No 0/O/1/I/L for easy handwriting
+const GC_SUFFIX_LEN = 4;
 
-function _formatGiftCardSerial_(num) {
-  return GC_SERIAL_PREFIX + String(num).padStart(GC_SERIAL_PAD, '0');
+function _generateSecuritySuffix_(len) {
+  const n = len || GC_SUFFIX_LEN;
+  let out = '';
+  for (let i = 0; i < n; i++) {
+    out += GC_SUFFIX_ALPHABET.charAt(Math.floor(Math.random() * GC_SUFFIX_ALPHABET.length));
+  }
+  return out;
+}
+
+function _formatGiftCardSerial_(num, suffix) {
+  const base = GC_SERIAL_PREFIX + String(num).padStart(GC_SERIAL_PAD, '0');
+  if (num >= GC_SUFFIX_MIN_NUMBER) {
+    const code = suffix || _generateSecuritySuffix_(GC_SUFFIX_LEN);
+    return base + '-' + code;
+  }
+  return base;
 }
 
 function _normalizeGiftCardSerial_(raw) {
-  const cleaned = String(raw || '').trim().toUpperCase();
-  const m = cleaned.match(/^AB-?(\d+)$/);
-  if (m) {
-    return _formatGiftCardSerial_(parseInt(m[1], 10));
+  const cleaned = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!cleaned) return '';
+  const mSuf = cleaned.match(/^AB-?(\d+)-([A-Z0-9]{3,6})$/);
+  if (mSuf) {
+    return GC_SERIAL_PREFIX + String(parseInt(mSuf[1], 10)).padStart(GC_SERIAL_PAD, '0') + '-' + mSuf[2];
+  }
+  const mLeg = cleaned.match(/^AB-?(\d+)$/);
+  if (mLeg) {
+    return GC_SERIAL_PREFIX + String(parseInt(mLeg[1], 10)).padStart(GC_SERIAL_PAD, '0');
   }
   return cleaned;
 }
 
-function _nextGiftCardSerial_(gcSheet) {
+function _nextGiftCardSerial_(gcSheet, fixedSuffix) {
   const lastRow = gcSheet.getLastRow();
   let maxNum = 0;
   if (lastRow >= 2) {
@@ -51,7 +73,7 @@ function _nextGiftCardSerial_(gcSheet) {
       }
     }
   }
-  return _formatGiftCardSerial_(maxNum + 1);
+  return _formatGiftCardSerial_(maxNum + 1, fixedSuffix);
 }
 
 /**
@@ -245,11 +267,12 @@ function redeemGiftCardOnSelectedOrder() {
       : String(ord[0] || '');
     const orderRef = 'Orders!Row ' + rowNum + (tsLabel ? ' (' + tsLabel + ')' : '');
 
+    const customerName = String(ord[1] || '').trim();
     logSheet.appendRow([
       new Date(),
       card.serialId,
       'Redemption',
-      String(ord[1] || '').trim(),
+      customerName,
       String(ord[2] || '').trim().toLowerCase(),
       applied,
       amountOwed,
@@ -259,6 +282,11 @@ function redeemGiftCardOnSelectedOrder() {
       balanceAfter,
       'Manual (Bakery Tools)',
     ]);
+
+    // Auto-register recipient on first use if Recipient Name (Col E) was left blank at issuance
+    if (!card.recipientName && customerName) {
+      gcSheet.getRange(card.rowNumber, 5).setValue(customerName);
+    }
 
     const prevGcRef = String(ord[11] || '').trim();
     const newGcRef = prevGcRef

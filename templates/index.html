@@ -444,6 +444,17 @@
             {% endfor %}
         </div>
 
+        <div style="background: var(--cream-bg); color: var(--ink-body); padding: 18px 24px; border-radius: 2px; border-left: 4px solid var(--accent-gold); margin-bottom: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
+            <div>
+                <strong style="font-family: 'Roboto Slab', serif; color: var(--primary-brown); font-size: 1.05rem; display: block;">Give Fresh Sourdough &mdash; Gift Certificates</strong>
+                <span style="font-size: 0.88rem; color: var(--ink-muted);">Buy physical or digital gift certificates anytime, or check an existing card balance.</span>
+            </div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <a href="/gift-card" style="background: var(--primary-brown); color: #fff; text-decoration: none; padding: 10px 16px; border-radius: 3px; font-weight: bold; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.6px; font-family: 'Roboto Slab', serif;">Buy Gift Card</a>
+                <a href="/gift-card?tab=balance" style="background: #fff; color: var(--primary-brown); border: 1px solid var(--accent-gold); text-decoration: none; padding: 10px 14px; border-radius: 3px; font-weight: bold; font-size: 0.85rem;">Check Balance</a>
+            </div>
+        </div>
+
         <div class="order-form">
             {% if details['Store Status'] == 'Closed' %}
                 <h2 style="text-align: center;">Oven is Resting</h2>
@@ -508,9 +519,9 @@
                     <div style="margin: 15px 0 15px 0;">
                         <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px;">
                             <label for="giftCardCode" style="margin:0;">Gift Certificate Code <span style="font-weight:normal; color:#777;">(optional)</span></label>
-                            <a href="/gift-card" target="_blank" style="font-size:0.8rem; color: var(--primary-brown); text-decoration:underline;">Check balance</a>
+                            <a href="/gift-card?tab=balance" target="_blank" style="font-size:0.8rem; color: var(--primary-brown); text-decoration:underline;">Check balance</a>
                         </div>
-                        <input type="text" id="giftCardCode" name="gift_card_code" placeholder="e.g. AB-001" autocomplete="off" style="text-transform: uppercase; margin-bottom: 0;">
+                        <input type="text" id="giftCardCode" name="gift_card_code" placeholder="e.g. AB-001 or AB-011-7K4M" autocomplete="off" style="text-transform: uppercase; margin-bottom: 0;">
                     </div>
 
                     <textarea name="notes" rows="2" placeholder="Notes (optional)"></textarea>

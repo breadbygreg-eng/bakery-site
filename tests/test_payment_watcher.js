@@ -569,26 +569,61 @@ test('Gift Certificate orders: ignores Paid (GC), clears $4 split without VIP co
   assert.equal(res.needsReview[0].payment.payerName, 'Linda Chen');
 });
 
-test('GiftCards.gs serial numbering starts at AB-001 and auto-increments cleanly', () => {
+test('GiftCards.gs serial numbering: legacy AB-001..AB-010 and 4-char security suffix for AB-011+', () => {
   const gcSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'gift_cards.gs'), 'utf8');
   const sandbox = { module: { exports: {} }, exports: {} };
   vm.runInNewContext(gcSource, sandbox, { filename: 'gift_cards.gs' });
   const gc = sandbox.module.exports;
 
   assert.equal(gc._normalizeGiftCardSerial_('ab-1'), 'AB-001');
-  assert.equal(gc._normalizeGiftCardSerial_('AB012'), 'AB-012');
-  assert.equal(gc._normalizeGiftCardSerial_(' ab-1005 '), 'AB-1005');
+  assert.equal(gc._normalizeGiftCardSerial_('AB010'), 'AB-010');
+  assert.equal(gc._normalizeGiftCardSerial_(' ab-11-7k4m '), 'AB-011-7K4M');
+  assert.equal(gc._normalizeGiftCardSerial_('ab012-p9qx'), 'AB-012-P9QX');
 
   const emptySheet = new FakeSheet('Gift Cards', [['Serial ID']]);
   assert.equal(gc._nextGiftCardSerial_(emptySheet), 'AB-001');
   assert.equal(gc._findNextEmptyGiftCardRow_(emptySheet), 2);
 
-  const populatedSheet = new FakeSheet('Gift Cards', [
+  // After AB-010, next card is AB-011-XXXX with 4-char security suffix (no ambiguous 0/O/1/I/L)
+  const batchTenSheet = new FakeSheet('Gift Cards', [
     ['Serial ID'],
     ['AB-001'],
-    ['AB-002'],
+    ['AB-010'],
   ]);
-  assert.equal(gc._nextGiftCardSerial_(populatedSheet), 'AB-003');
-  assert.equal(gc._findNextEmptyGiftCardRow_(populatedSheet), 4);
+  const eleventh = gc._nextGiftCardSerial_(batchTenSheet);
+  assert.match(eleventh, /^AB-011-[A-HJ-NP-Z2-9]{4}$/);
+  assert.equal(gc._findNextEmptyGiftCardRow_(batchTenSheet), 4);
+});
+
+test('payment_watcher activates multi-card suffixed Gift Card batch purchase from one Venmo payment', () => {
+  const ordersSheet = new FakeSheet('Orders', [
+    ['Time Stamp', 'Name', 'Contact', 'Order Summary', 'Logistics Choice', 'Details', 'Subscription', 'Notes', 'Order Total', 'Payment Status'],
+  ]);
+  const vipSheet = new FakeSheet('Bread Subscriptions', [
+    ['Name', 'Email', 'Status', 'Last Date Paid'],
+  ]);
+  const giftCardsSheet = new FakeSheet('Gift Cards', [
+    ['Serial ID', 'Issue Date', 'Purchaser Name', 'Purchaser Contact', 'Recipient Name', 'Purchase Payment', 'Initial Value'],
+    ['AB-011-7K4M', '12/18/2026', 'Hannah Park', 'hannah@example.com', '', 'Pending Payment', 25],
+    ['AB-012-P9QX', '12/18/2026', 'Hannah Park', 'hannah@example.com', '', 'Pending Payment', 25],
+  ]);
+  const messages = [
+    {
+      id: 'gc-batch-50',
+      from: 'Venmo <venmo@venmo.com>',
+      subject: 'Hannah Park paid you $50.00',
+      date: new Date('2026-12-18T14:00:00Z'),
+      body: 'Hannah Park paid You\nAB-011-7K4M..AB-012-P9QX\nTransfer Date and Amount: + $50.00',
+    },
+  ];
+
+  const ss = new FakeSpreadsheet([ordersSheet, vipSheet, giftCardsSheet]);
+  const env = loadWatcherSandbox({ messages, spreadsheet: ss });
+  const res = env.api.watchPaymentEmails();
+
+  assert.equal(res.matched.length, 1);
+  assert.equal(res.matched[0].match.matchType, 'Gift Card Batch Purchase');
+  assert.equal(giftCardsSheet.rows[1][5], 'Paid (Venmo)');
+  assert.equal(giftCardsSheet.rows[2][5], 'Paid (Venmo)');
 });
 

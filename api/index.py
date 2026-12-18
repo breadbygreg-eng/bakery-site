@@ -1,10 +1,15 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
+import hashlib
+import hmac
 import html
 import os
+import secrets
 import sys
 import json
 import re
+import time
+import urllib.parse
 import urllib.request
 from flask import Flask, render_template, request, redirect, url_for, jsonify, send_from_directory
 import gspread
@@ -257,17 +262,132 @@ def calculate_vip_order_pricing(order_summary, menu_items):
 
 GIFT_CARDS_TAB = "Gift Cards"
 GIFT_CARD_LOG_TAB = "Gift Card Log"
+GC_SUFFIX_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+GC_SUFFIX_LEN = 4
+GC_SUFFIX_MIN_NUMBER = 11  # AB-001..AB-010 are legacy; AB-011+ include a 4-char security suffix
 
 
 def normalize_gift_card_serial(raw_serial):
-    """Normalize inputs like 'ab-1', 'AB001', or ' ab-001 ' into 'AB-001'."""
-    cleaned = str(raw_serial or "").strip().upper()
+    """
+    Normalize gift certificate codes:
+    - Legacy format: 'ab-1', 'AB001', 'AB-001' -> 'AB-001'
+    - Suffixed format (AB-011+): 'ab-11-7k4m', 'AB011 7K4M', 'AB-011-7K4M' -> 'AB-011-7K4M'
+    """
+    cleaned = re.sub(r"\s+", "", str(raw_serial or "").strip().upper())
     if not cleaned:
         return ""
-    m = re.match(r"^AB-?(\d+)$", cleaned)
-    if m:
-        return f"AB-{int(m.group(1)):03d}"
+    m_suf = re.match(r"^AB-?(\d+)-([A-Z0-9]{3,6})$", cleaned)
+    if m_suf:
+        return f"AB-{int(m_suf.group(1)):03d}-{m_suf.group(2)}"
+    m_leg = re.match(r"^AB-?(\d+)$", cleaned)
+    if m_leg:
+        return f"AB-{int(m_leg.group(1)):03d}"
     return cleaned
+
+
+def generate_security_suffix(length=GC_SUFFIX_LEN):
+    """Generate a handwritten-friendly random alphanumeric suffix (no 0/O/1/I/L)."""
+    return "".join(secrets.choice(GC_SUFFIX_ALPHABET) for _ in range(length))
+
+
+def format_new_gift_card_serial(seq_num, suffix=None):
+    """Format a new serial number (AB-011-XXXX for seq_num >= 11, AB-001..AB-010 otherwise)."""
+    base = f"AB-{int(seq_num):03d}"
+    if int(seq_num) >= GC_SUFFIX_MIN_NUMBER:
+        code = suffix or generate_security_suffix()
+        return f"{base}-{code}"
+    return base
+
+
+def get_turnstile_config():
+    """Return (site_key, secret_key) if Cloudflare Turnstile is configured in environment variables."""
+    site_key = (os.environ.get("TURNSTILE_SITE_KEY") or "").strip()
+    secret_key = (os.environ.get("TURNSTILE_SECRET_KEY") or "").strip()
+    return site_key, secret_key
+
+
+def verify_turnstile_token(token, remote_ip=""):
+    """Verify a Cloudflare Turnstile response token via Cloudflare's siteverify API."""
+    _, secret_key = get_turnstile_config()
+    if not secret_key or not token:
+        return False
+    payload = {"secret": secret_key, "response": str(token).strip()}
+    if remote_ip:
+        payload["remoteip"] = str(remote_ip).strip()
+    data = urllib.parse.urlencode(payload).encode("utf-8")
+    req = urllib.request.Request(
+        "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+        data=data,
+        method="POST",
+    )
+    req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            return bool(body.get("success"))
+    except Exception as e:
+        print(f"Turnstile Verify Error: {e}")
+        return False
+
+
+def _fallback_challenge_secret():
+    seed = (
+        os.environ.get("TURNSTILE_FALLBACK_SECRET")
+        or os.environ.get("CRON_SECRET")
+        or os.environ.get("GOOGLE_SHEET_ID")
+        or "aiara-bakery-gc-fallback"
+    )
+    return hashlib.sha256(seed.encode("utf-8")).digest()
+
+
+def make_fallback_challenge():
+    """Create a stateless HMAC-signed human math challenge used if Turnstile keys are not yet configured."""
+    a = secrets.randbelow(7) + 2
+    b = secrets.randbelow(7) + 2
+    ts = int(time.time())
+    payload = f"{a}:{b}:{ts}"
+    sig = hmac.new(_fallback_challenge_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+    return {"question": f"Quick human check: What is {a} + {b}?", "token": f"{payload}:{sig}"}
+
+
+def verify_fallback_challenge(token, answer):
+    """Verify the signed human check token (checks signature, 30-min expiry, and answer)."""
+    try:
+        parts = str(token or "").strip().split(":")
+        if len(parts) != 4:
+            return False
+        a, b, ts_str, sig = parts
+        payload = f"{a}:{b}:{ts_str}"
+        expected = hmac.new(_fallback_challenge_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+        if not hmac.compare_digest(sig, expected):
+            return False
+        age = time.time() - int(ts_str)
+        if age < 0 or age > 1800:
+            return False
+        if not app.testing and age < 1.0:
+            return False
+        return int(str(answer or "").strip()) == (int(a) + int(b))
+    except Exception:
+        return False
+
+
+def verify_bot_protection(req):
+    """Verify Cloudflare Turnstile when configured, or fall back to signed human check."""
+    if req.form.get("website_url"):
+        return False, "Invalid submission."
+    site_key, secret_key = get_turnstile_config()
+    if site_key and secret_key:
+        token = (req.form.get("cf-turnstile-response") or "").strip()
+        remote_ip = (req.headers.get("CF-Connecting-IP") or req.headers.get("X-Forwarded-For") or req.remote_addr or "").split(",")[0].strip()
+        if not token or not verify_turnstile_token(token, remote_ip=remote_ip):
+            return False, "Please complete the human verification check and try again."
+        return True, ""
+    # Fallback human check while Turnstile keys are not yet set in Vercel
+    challenge_token = req.form.get("human_token", "")
+    challenge_answer = req.form.get("human_answer", "")
+    if not verify_fallback_challenge(challenge_token, challenge_answer):
+        return False, "Please answer the quick human check question correctly and try again."
+    return True, ""
 
 
 def lookup_gift_card(sheet, raw_serial):
@@ -323,22 +443,81 @@ def lookup_gift_card(sheet, raw_serial):
     return None
 
 
-def verify_gift_card_holder(card, holder_query):
-    """Verify a public balance-lookup request against Purchaser/Recipient name or contact."""
-    if not card:
-        return False
-    fields = [
-        card.get("purchaser_name", ""),
-        card.get("recipient_name", ""),
-        card.get("purchaser_contact", ""),
-    ]
-    non_empty = [f.strip().lower() for f in fields if f and f.strip()]
-    if not non_empty:
-        return True
-    q = str(holder_query or "").strip().lower()
-    if len(q) < 2:
-        return False
-    return any(q in f for f in non_empty)
+def create_gift_card_purchase_rows(
+    sheet,
+    purchaser_name,
+    purchaser_email,
+    amount_each,
+    quantity=1,
+    recipient_name="",
+    delivery_method="",
+    notes="",
+    timestamp=None,
+):
+    """
+    Create 1..N pending Gift Cards rows (AB-011-XXXX+) without overwriting Row-1 BYROW formulas in H, I, K, L.
+    Returns list of newly generated serial IDs.
+    """
+    ts = timestamp or datetime.now(ZoneInfo("America/New_York"))
+    issue_date = ts.strftime("%m/%d/%Y")
+    qty = max(1, min(10, int(quantity)))
+    amt = round(float(amount_each), 2)
+
+    gc_ws = sheet.worksheet(GIFT_CARDS_TAB)
+    col_a = gc_ws.col_values(1) if hasattr(gc_ws, "col_values") else []
+
+    max_num = 0
+    for val in col_a[1:]:
+        m = re.match(r"^AB-(\d+)", str(val or "").strip(), re.IGNORECASE)
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+
+    # Find first empty row >= 2 in Column A
+    next_row = 2
+    for idx in range(1, len(col_a)):
+        if str(col_a[idx] or "").strip():
+            next_row = idx + 2
+
+    note_parts = []
+    if delivery_method:
+        note_parts.append(f"Delivery: {delivery_method}")
+    if qty > 1:
+        note_parts.append(f"Web batch ({qty} x ${amt:.2f})")
+    else:
+        note_parts.append("Web purchase")
+    if notes:
+        note_parts.append(notes.strip())
+    note_text = " | ".join(note_parts)
+
+    serials = []
+    batch_payload = []
+    for i in range(qty):
+        serial = format_new_gift_card_serial(max_num + 1 + i)
+        serials.append(serial)
+        row_num = next_row + i
+        row_a_to_g = [
+            serial,
+            issue_date,
+            (purchaser_name or "").strip(),
+            (purchaser_email or "").strip().lower(),
+            (recipient_name or "").strip(),
+            "Pending Payment",
+            amt,
+        ]
+        batch_payload.append({"range": f"A{row_num}:G{row_num}", "values": [row_a_to_g]})
+        batch_payload.append({"range": f"M{row_num}", "values": [[note_text]]})
+
+    if hasattr(gc_ws, "batch_update"):
+        gc_ws.batch_update(batch_payload, value_input_option="USER_ENTERED")
+    else:
+        for i, serial in enumerate(serials):
+            row_num = next_row + i
+            vals = batch_payload[i * 2]["values"][0]
+            for c_idx, val in enumerate(vals, start=1):
+                gc_ws.update_cell(row_num, c_idx, val)
+            gc_ws.update_cell(row_num, 13, note_text)
+
+    return serials
 
 
 def apply_gift_card_to_order(
@@ -352,6 +531,7 @@ def apply_gift_card_to_order(
 ):
     """
     Validate and redeem a gift certificate server-side for an order.
+    Auto-registers the recipient's name on Gift Cards!E if it was previously blank.
     Never blocks the customer's order if invalid; returns structured payment fields for Orders!J:L.
     """
     serial = normalize_gift_card_serial(raw_serial)
@@ -365,6 +545,7 @@ def apply_gift_card_to_order(
         "payment_status": "Pending",
         "payment_method": "Venmo/Zelle",
         "gift_card_ref": "",
+        "recipient_registered": False,
         "error": "",
     }
     if not serial:
@@ -408,6 +589,17 @@ def apply_gift_card_to_order(
         table_range="A1:L1",
     )
 
+    # Auto-register recipient on first use when Recipient Name (Col E) was left blank at issuance
+    recipient_registered = False
+    clean_customer_name = (customer_name or "").strip()
+    if not card.get("recipient_name") and clean_customer_name:
+        try:
+            gc_ws = sheet.worksheet(GIFT_CARDS_TAB)
+            gc_ws.update_cell(card["row_number"], 5, clean_customer_name)
+            recipient_registered = True
+        except Exception as reg_err:
+            print(f"Gift Card Recipient Auto-Register Error: {reg_err}")
+
     if amount_due <= 0:
         payment_status = f"Paid (GC {card['serial_id']})"
         payment_method = "Gift Certificate"
@@ -424,6 +616,7 @@ def apply_gift_card_to_order(
         "payment_status": payment_status,
         "payment_method": payment_method,
         "gift_card_ref": f"{card['serial_id']} (-${applied:.2f})",
+        "recipient_registered": recipient_registered,
         "error": "",
     }
 
@@ -1259,43 +1452,223 @@ def join():
     return render_template('join.html')
 
 
-@app.route('/gift-card', methods=['GET', 'POST'])
-def gift_card_lookup():
-    """Standalone gift certificate balance checker (returns only status + balance, never purchaser PII)."""
-    result = None
-    error = None
-    serial_input = (request.form.get('serial') or request.args.get('serial') or '').strip()
-    holder_input = (request.form.get('holder') or '').strip()
+def send_gift_card_purchase_email(
+    recipient_email,
+    purchaser_name,
+    serials,
+    amount_each,
+    quantity,
+    total_due,
+    recipient_name="",
+    delivery_method="",
+    notes="",
+):
+    """Send confirmation email (auto-BCC'd to Greg) for an online gift certificate purchase."""
+    safe_name = html.escape((purchaser_name or "").strip())
+    safe_delivery = html.escape((delivery_method or "Pickup / Delivery TBD").strip())
+    safe_recipient = html.escape((recipient_name or "To be registered on first use").strip())
+    safe_notes = html.escape((notes or "").strip()).replace("\n", "<br>")
+    serial_items_html = "".join(
+        f'<li style="margin:4px 0;font-family:monospace;font-size:1.05em;"><strong>{html.escape(s)}</strong> (${amount_each:.2f})</li>'
+        for s in serials
+    )
+    memo_hint = serials[0] if len(serials) == 1 else f"{serials[0]}..{serials[-1]}"
+    notes_html = f'<p style="margin:6px 0 0 0;"><strong>Notes / Address:</strong> {safe_notes}</p>' if safe_notes else ""
 
-    if request.method == 'POST':
-        if request.form.get('website_url'):
-            return redirect(url_for('gift_card_lookup'))
-        serial = normalize_gift_card_serial(serial_input)
-        if not serial:
-            error = "Please enter your gift certificate serial number (for example, AB-001)."
-        else:
-            try:
-                card = lookup_gift_card(get_sheet(), serial)
-                if not card or not verify_gift_card_holder(card, holder_input):
-                    error = "We couldn't match that certificate number and name/email. Double-check the code on your card or email greg@aiarabakery.com."
-                else:
-                    result = {
-                        "serial_id": card["serial_id"],
-                        "status": card["status"],
-                        "initial_value": f"{card['initial_value']:.2f}",
-                        "remaining_balance": f"{card['remaining_balance']:.2f}",
-                        "last_used_date": card["last_used_date"],
-                    }
-            except Exception as e:
-                print(f"Gift Card Lookup Error: {e}")
-                error = "Unable to check balance right now. Please try again in a moment."
+    html_content = f"""
+        <html><body style="font-family:sans-serif;line-height:1.6;color:#333;">
+        <div style="max-width:600px;margin:0 auto;padding:20px;border:1px solid #eee;border-radius:8px;">
+            <h2 style="color:#d4a373;">Thank you{"" if not safe_name else ", " + safe_name}! 🎁</h2>
+            <p>We&rsquo;ve reserved your Aiara Bakery gift certificate{"s" if quantity > 1 else ""}. As soon as your payment arrives, {"they will" if quantity > 1 else "it will"} automatically activate for use at <strong>aiarabakery.com</strong>.</p>
+            <div style="background:#fdfaf5;padding:18px 20px;border:1px solid #e6d5c3;border-radius:6px;margin:20px 0;">
+                <h3 style="margin:0 0 10px 0;color:#5d4037;font-size:1.05em;">Gift Certificate Summary</h3>
+                <ul style="margin:0 0 12px 0;padding-left:20px;color:#5d4037;">{serial_items_html}</ul>
+                <p style="margin:0 0 6px 0;"><strong>Recipient:</strong> {safe_recipient}</p>
+                <p style="margin:0 0 6px 0;"><strong>Handoff / Delivery:</strong> {safe_delivery}</p>
+                {notes_html}
+                <p style="margin:12px 0 0 0;padding-top:10px;border-top:1px solid #e6d5c3;font-weight:bold;color:#5d4037;font-size:1.08em;">Total Due: ${total_due:.2f}</p>
+            </div>
+            <div style="background:#f9f9f9;padding:20px;border-left:4px solid #008CFF;margin:25px 0;">
+                <h3 style="margin-top:0;">Complete Payment to Activate</h3>
+                <p style="margin:0 0 10px 0;">Please send <strong>${total_due:.2f}</strong> via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>breadbygreg@gmail.com</strong>), and include <strong>{html.escape(memo_hint)}</strong> in the payment note so your certificate activates automatically.</p>
+                <a href="https://venmo.com/aiarabakery" style="display:inline-block;background:#008CFF;color:white;padding:12px 25px;text-decoration:none;border-radius:4px;font-weight:bold;">Pay ${total_due:.2f} with Venmo</a>
+            </div>
+            <p style="font-size:0.9em;color:#666;">Recipients don&rsquo;t need to be registered ahead of time&mdash;when they enter the code on their first bread order, the card automatically registers to them and tracks any remaining balance.</p>
+            <p>Warmly,<br><strong>Greg</strong><br>Aiara Bakery</p>
+        </div></body></html>
+    """
+    call_brevo_api("🎁 Aiara Bakery Gift Certificate Reserved!", recipient_email, html_content)
 
+
+def _render_gift_card_page(
+    active_tab="buy",
+    result=None,
+    lookup_error=None,
+    serial_input="",
+    purchase_result=None,
+    purchase_error=None,
+    purchase_form=None,
+):
+    site_key, secret_key = get_turnstile_config()
+    turnstile_enabled = bool(site_key and secret_key)
+    fallback_lookup = None if turnstile_enabled else make_fallback_challenge()
+    fallback_purchase = None if turnstile_enabled else make_fallback_challenge()
     return render_template(
         'gift_card.html',
+        active_tab=active_tab,
         result=result,
-        error=error,
+        lookup_error=lookup_error,
         serial_input=serial_input,
-        holder_input=holder_input,
+        purchase_result=purchase_result,
+        purchase_error=purchase_error,
+        purchase_form=purchase_form or {},
+        turnstile_enabled=turnstile_enabled,
+        turnstile_site_key=site_key,
+        fallback_lookup=fallback_lookup,
+        fallback_purchase=fallback_purchase,
     )
+
+
+@app.route('/gift-card', methods=['GET', 'POST'])
+def gift_card_lookup():
+    """Standalone Gift Certificates page: Buy a Gift Certificate + Check Balance (Cloudflare Turnstile protected)."""
+    default_tab = 'balance' if (request.args.get('tab') == 'balance' or request.args.get('serial')) else 'buy'
+    serial_input = (request.form.get('serial') or request.args.get('serial') or '').strip()
+
+    if request.method == 'POST':
+        ok_bot, bot_err = verify_bot_protection(request)
+        if not ok_bot:
+            return _render_gift_card_page(
+                active_tab='balance',
+                lookup_error=bot_err,
+                serial_input=serial_input,
+            )
+
+        serial = normalize_gift_card_serial(serial_input)
+        if not serial:
+            return _render_gift_card_page(
+                active_tab='balance',
+                lookup_error="Please enter your gift certificate code (for example, AB-001 or AB-011-7K4M).",
+                serial_input=serial_input,
+            )
+        try:
+            card = lookup_gift_card(get_sheet(), serial)
+            if not card:
+                return _render_gift_card_page(
+                    active_tab='balance',
+                    lookup_error="We couldn't find that certificate code. Double-check the code on your card or email greg@aiarabakery.com.",
+                    serial_input=serial_input,
+                )
+            result = {
+                "serial_id": card["serial_id"],
+                "status": card["status"],
+                "initial_value": f"{card['initial_value']:.2f}",
+                "remaining_balance": f"{card['remaining_balance']:.2f}",
+                "last_used_date": card["last_used_date"],
+            }
+            return _render_gift_card_page(
+                active_tab='balance',
+                result=result,
+                serial_input=serial_input,
+            )
+        except Exception as e:
+            print(f"Gift Card Lookup Error: {e}")
+            return _render_gift_card_page(
+                active_tab='balance',
+                lookup_error="Unable to check balance right now. Please try again in a moment.",
+                serial_input=serial_input,
+            )
+
+    return _render_gift_card_page(active_tab=default_tab, serial_input=serial_input)
+
+
+@app.route('/gift-card/purchase', methods=['POST'])
+def gift_card_purchase():
+    """Reserve 1..10 new Gift Certificates (AB-011-XXXX+) as Pending Payment until Venmo/Zelle lands."""
+    form_data = {
+        "purchaser_name": (request.form.get("purchaser_name") or "").strip(),
+        "purchaser_email": (request.form.get("purchaser_email") or "").strip().lower(),
+        "recipient_name": (request.form.get("recipient_name") or "").strip(),
+        "amount": (request.form.get("amount") or "25").strip(),
+        "custom_amount": (request.form.get("custom_amount") or "").strip(),
+        "quantity": (request.form.get("quantity") or "1").strip(),
+        "delivery_method": (request.form.get("delivery_method") or "").strip(),
+        "notes": (request.form.get("notes") or "").strip(),
+    }
+
+    ok_bot, bot_err = verify_bot_protection(request)
+    if not ok_bot:
+        return _render_gift_card_page(active_tab='buy', purchase_error=bot_err, purchase_form=form_data)
+
+    if not form_data["purchaser_name"] or not form_data["purchaser_email"] or "@" not in form_data["purchaser_email"]:
+        return _render_gift_card_page(
+            active_tab='buy',
+            purchase_error="Please enter your name and a valid email address.",
+            purchase_form=form_data,
+        )
+
+    raw_amt = form_data["custom_amount"] if form_data["amount"] == "custom" else form_data["amount"]
+    amount_each = round(_parse_float_price(raw_amt), 2)
+    if amount_each < 10.0 or amount_each > 500.0:
+        return _render_gift_card_page(
+            active_tab='buy',
+            purchase_error="Please choose a certificate amount between $10 and $500.",
+            purchase_form=form_data,
+        )
+
+    try:
+        quantity = int(form_data["quantity"])
+    except (ValueError, TypeError):
+        quantity = 1
+    if quantity < 1 or quantity > 10:
+        return _render_gift_card_page(
+            active_tab='buy',
+            purchase_error="Please choose between 1 and 10 certificates per order.",
+            purchase_form=form_data,
+        )
+
+    total_due = round(amount_each * quantity, 2)
+    try:
+        sheet = get_sheet()
+        serials = create_gift_card_purchase_rows(
+            sheet,
+            purchaser_name=form_data["purchaser_name"],
+            purchaser_email=form_data["purchaser_email"],
+            amount_each=amount_each,
+            quantity=quantity,
+            recipient_name=form_data["recipient_name"],
+            delivery_method=form_data["delivery_method"],
+            notes=form_data["notes"],
+        )
+        send_gift_card_purchase_email(
+            recipient_email=form_data["purchaser_email"],
+            purchaser_name=form_data["purchaser_name"],
+            serials=serials,
+            amount_each=amount_each,
+            quantity=quantity,
+            total_due=total_due,
+            recipient_name=form_data["recipient_name"],
+            delivery_method=form_data["delivery_method"],
+            notes=form_data["notes"],
+        )
+        purchase_result = {
+            "purchaser_name": form_data["purchaser_name"],
+            "purchaser_email": form_data["purchaser_email"],
+            "recipient_name": form_data["recipient_name"],
+            "serials": serials,
+            "memo_hint": serials[0] if len(serials) == 1 else f"{serials[0]}..{serials[-1]}",
+            "amount_each": f"{amount_each:.2f}",
+            "quantity": quantity,
+            "total_due": f"{total_due:.2f}",
+            "delivery_method": form_data["delivery_method"],
+        }
+        return _render_gift_card_page(active_tab='buy', purchase_result=purchase_result)
+    except Exception as e:
+        print(f"Gift Card Purchase Error: {e}")
+        return _render_gift_card_page(
+            active_tab='buy',
+            purchase_error="Unable to reserve your gift certificate right now. Please try again or email greg@aiarabakery.com.",
+            purchase_form=form_data,
+        )
                          
 index = app

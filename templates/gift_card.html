@@ -3,9 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Gift Certificate Balance | Aiara Bakery</title>
-    <meta name="description" content="Check your Aiara Bakery physical gift certificate balance.">
+    <title>Gift Certificates | Aiara Bakery</title>
+    <meta name="description" content="Purchase an Aiara Bakery sourdough gift certificate or check your remaining balance.">
     <link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:ital,wght@0,400;0,700;1,700&family=Lato:wght@400;700&display=swap" rel="stylesheet">
+    {% if turnstile_enabled %}
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+    {% endif %}
     <style>
         :root {
             --primary-brown: #5d4037;
@@ -13,6 +16,7 @@
             --cream-bg: #fdfaf5;
             --ink-body: #3b312b;
             --ink-muted: #7a7068;
+            --venmo-blue: #008CFF;
         }
         body {
             margin: 0;
@@ -22,11 +26,11 @@
             color: white;
             min-height: 100vh;
         }
-        .container { max-width: 520px; margin: 0 auto; padding: 48px 20px; }
-        header { text-align: center; margin-bottom: 28px; }
+        .container { max-width: 560px; margin: 0 auto; padding: 40px 20px; }
+        header { text-align: center; margin-bottom: 24px; }
         header h1 {
             font-family: 'Roboto Slab', serif;
-            font-size: 2.6rem;
+            font-size: 2.7rem;
             color: var(--accent-gold);
             margin: 0 0 6px 0;
             font-style: italic;
@@ -38,14 +42,39 @@
             font-size: 0.78rem;
             color: rgba(255, 255, 255, 0.85);
         }
+        .tabs {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 0;
+        }
+        .tab-btn {
+            flex: 1;
+            padding: 14px 12px;
+            border: none;
+            border-radius: 4px 4px 0 0;
+            background: rgba(255, 255, 255, 0.14);
+            color: rgba(255, 255, 255, 0.9);
+            font-family: 'Roboto Slab', serif;
+            font-weight: bold;
+            font-size: 0.95rem;
+            cursor: pointer;
+            transition: background 0.2s ease, color 0.2s ease;
+        }
+        .tab-btn.active {
+            background: var(--cream-bg);
+            color: var(--primary-brown);
+            box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.15);
+        }
         .card {
             background: var(--cream-bg);
             color: var(--ink-body);
-            padding: 32px;
-            border-radius: 4px;
-            border-top: 5px solid var(--accent-gold);
+            padding: 30px;
+            border-radius: 0 0 4px 4px;
+            border-top: 4px solid var(--accent-gold);
             box-shadow: 0 12px 35px rgba(0, 0, 0, 0.28);
         }
+        .tab-panel { display: none; }
+        .tab-panel.active { display: block; }
         .card h2 {
             font-family: 'Roboto Slab', serif;
             color: var(--primary-brown);
@@ -53,7 +82,7 @@
             font-size: 1.45rem;
         }
         .subtitle {
-            margin: 0 0 22px 0;
+            margin: 0 0 20px 0;
             font-size: 0.92rem;
             color: var(--ink-muted);
             line-height: 1.5;
@@ -62,19 +91,56 @@
             display: block;
             margin-bottom: 6px;
             font-weight: bold;
-            font-size: 0.88rem;
+            font-size: 0.86rem;
             color: var(--primary-brown);
         }
-        input[type="text"] {
+        .optional-tag {
+            font-weight: normal;
+            color: var(--ink-muted);
+        }
+        input[type="text"], input[type="email"], input[type="number"], select, textarea {
             width: 100%;
             padding: 12px;
-            margin-bottom: 16px;
+            margin-bottom: 15px;
             border: 1px solid #d5cabf;
             border-radius: 4px;
             box-sizing: border-box;
             font-family: 'Lato', sans-serif;
-            font-size: 1rem;
+            font-size: 0.98rem;
             background: #fff;
+            color: var(--ink-body);
+        }
+        .row-2 {
+            display: grid;
+            grid-template-columns: 2fr 1fr;
+            gap: 12px;
+        }
+        .total-pill {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: #fff;
+            border: 1px solid #e6d5c3;
+            border-left: 4px solid var(--accent-gold);
+            padding: 12px 16px;
+            border-radius: 4px;
+            margin: 4px 0 16px 0;
+            font-size: 0.96rem;
+        }
+        .total-pill strong {
+            font-family: 'Roboto Slab', serif;
+            color: var(--primary-brown);
+            font-size: 1.15rem;
+        }
+        .human-box {
+            background: #fff;
+            border: 1px solid #e6d5c3;
+            border-radius: 4px;
+            padding: 12px 14px;
+            margin-bottom: 16px;
+        }
+        .turnstile-wrap {
+            margin: 4px 0 16px 0;
         }
         button[type="submit"] {
             width: 100%;
@@ -92,7 +158,7 @@
         }
         button[type="submit"]:hover { filter: brightness(1.08); }
         .result-box {
-            margin-top: 24px;
+            margin-top: 22px;
             padding: 20px;
             background: #fff;
             border: 1px solid #e6d5c3;
@@ -123,6 +189,33 @@
             color: #666;
             border-color: #ddd;
         }
+        .serial-list {
+            list-style: none;
+            padding: 0;
+            margin: 12px 0;
+        }
+        .serial-list li {
+            font-family: monospace;
+            font-size: 1.05rem;
+            font-weight: bold;
+            color: var(--primary-brown);
+            background: var(--cream-bg);
+            border: 1px dashed var(--accent-gold);
+            padding: 8px 12px;
+            margin-bottom: 6px;
+            border-radius: 4px;
+        }
+        .venmo-btn {
+            display: inline-block;
+            background: var(--venmo-blue);
+            color: white;
+            padding: 12px 22px;
+            text-decoration: none;
+            font-weight: bold;
+            border-radius: 4px;
+            font-size: 0.98rem;
+            margin-top: 10px;
+        }
         .meta {
             margin: 10px 0 0 0;
             font-size: 0.88rem;
@@ -130,8 +223,8 @@
             line-height: 1.5;
         }
         .error-box {
-            margin-top: 18px;
-            padding: 14px 16px;
+            margin-bottom: 16px;
+            padding: 13px 15px;
             background: #fff5f5;
             border: 1px solid #feb2b2;
             border-radius: 4px;
@@ -146,51 +239,207 @@
             text-decoration: underline;
             font-size: 0.9rem;
         }
+        @media (max-width: 480px) {
+            .card { padding: 22px 18px; }
+            .row-2 { grid-template-columns: 1fr; gap: 0; }
+        }
     </style>
 </head>
 <body>
     <div class="container">
         <header>
             <h1>Aiara Bakery</h1>
-            <p>Gift Certificate Balance</p>
+            <p>Gift Certificates &bull; Artisan Sourdough</p>
         </header>
 
+        <div class="tabs" role="tablist">
+            <button type="button" class="tab-btn {% if active_tab == 'buy' %}active{% endif %}" id="tabBtnBuy" onclick="switchTab('buy')">Buy a Gift Certificate</button>
+            <button type="button" class="tab-btn {% if active_tab == 'balance' %}active{% endif %}" id="tabBtnBalance" onclick="switchTab('balance')">Check Balance</button>
+        </div>
+
         <div class="card">
-            <h2>Check Your Balance</h2>
-            <p class="subtitle">Enter the serial number printed on your physical gift certificate along with the purchaser or recipient name (or email) to see your remaining credit.</p>
+            <!-- BUY PANEL -->
+            <div class="tab-panel {% if active_tab == 'buy' %}active{% endif %}" id="panelBuy">
+                {% if purchase_result %}
+                <h2>Gift Certificate Reserved!</h2>
+                <p class="subtitle">Thanks, <strong>{{ purchase_result.purchaser_name }}</strong>! We emailed a copy to <strong>{{ purchase_result.purchaser_email }}</strong>. Once your payment arrives, your certificate{% if purchase_result.quantity > 1 %}s{% endif %} will automatically activate.</p>
 
-            <form method="POST" action="/gift-card">
-                <div style="display:none;" aria-hidden="true"><input type="text" name="website_url" tabindex="-1" autocomplete="off"></div>
-
-                <label for="serial">Certificate Serial Number</label>
-                <input type="text" id="serial" name="serial" required placeholder="e.g. AB-001" value="{{ serial_input }}" style="text-transform: uppercase;" autocomplete="off">
-
-                <label for="holder">Purchaser or Recipient Name (or Email)</label>
-                <input type="text" id="holder" name="holder" required placeholder="e.g. Smith or you@example.com" value="{{ holder_input }}" autocomplete="off">
-
-                <button type="submit">Check Balance</button>
-            </form>
-
-            {% if error %}
-            <div class="error-box">{{ error }}</div>
-            {% endif %}
-
-            {% if result %}
-            <div class="result-box">
-                <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <strong style="color: var(--primary-brown); font-size: 0.95rem;">{{ result.serial_id }}</strong>
-                    <span class="status-pill {% if result.status not in ('Active', 'Partially Redeemed') %}inactive{% endif %}">{{ result.status }}</span>
+                <div class="result-box" style="margin-top:0;">
+                    <strong style="color: var(--primary-brown);">Your Certificate Code{% if purchase_result.quantity > 1 %}s{% endif %}:</strong>
+                    <ul class="serial-list">
+                        {% for code in purchase_result.serials %}
+                        <li>{{ code }} &mdash; ${{ purchase_result.amount_each }}</li>
+                        {% endfor %}
+                    </ul>
+                    <p class="meta" style="margin-top:6px;">
+                        <strong>Recipient:</strong> {{ purchase_result.recipient_name or 'Will auto-register on first use' }}<br>
+                        <strong>Handoff / Delivery:</strong> {{ purchase_result.delivery_method or 'TBD' }}
+                    </p>
                 </div>
-                <div class="balance-amount">${{ result.remaining_balance }}</div>
-                <p class="meta">
-                    Original Value: <strong>${{ result.initial_value }}</strong>
-                    {% if result.last_used_date %}<br>Last Used: {{ result.last_used_date }}{% endif %}
-                </p>
+
+                <div class="result-box" style="background:#f0fdf4; border-color:#bbf7d0; border-left-color:#166534; text-align:center;">
+                    <strong style="color:#166534; font-size:1.05rem;">Complete Payment: ${{ purchase_result.total_due }}</strong>
+                    <p class="meta" style="color:#15803d;">
+                        Send <strong>${{ purchase_result.total_due }}</strong> via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>breadbygreg@gmail.com</strong>), and put <strong>{{ purchase_result.memo_hint }}</strong> in the memo so it activates automatically.
+                    </p>
+                    <a href="https://venmo.com/aiarabakery" target="_blank" class="venmo-btn">Pay ${{ purchase_result.total_due }} @aiarabakery</a>
+                </div>
+                {% else %}
+                <h2>Give Fresh Sourdough</h2>
+                <p class="subtitle">Order physical or digital gift certificates anytime&mdash;even between bakes. Don&rsquo;t know the recipient yet? Leave their name blank and they&rsquo;ll automatically register the card on their first order.</p>
+
+                {% if purchase_error %}
+                <div class="error-box">{{ purchase_error }}</div>
+                {% endif %}
+
+                <form method="POST" action="/gift-card/purchase" id="gcPurchaseForm">
+                    <div style="display:none;" aria-hidden="true"><input type="text" name="website_url" tabindex="-1" autocomplete="off"></div>
+
+                    <div class="row-2">
+                        <div>
+                            <label for="gcAmount">Amount per Certificate</label>
+                            <select id="gcAmount" name="amount" onchange="updatePurchaseTotal()">
+                                {% set sel_amt = purchase_form.get('amount', '25') %}
+                                <option value="25" {% if sel_amt == '25' %}selected{% endif %}>$25</option>
+                                <option value="50" {% if sel_amt == '50' %}selected{% endif %}>$50</option>
+                                <option value="75" {% if sel_amt == '75' %}selected{% endif %}>$75</option>
+                                <option value="100" {% if sel_amt == '100' %}selected{% endif %}>$100</option>
+                                <option value="custom" {% if sel_amt == 'custom' %}selected{% endif %}>Custom Amount ($10–$500)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="gcQty">Quantity</label>
+                            <select id="gcQty" name="quantity" onchange="updatePurchaseTotal()">
+                                {% set sel_qty = purchase_form.get('quantity', '1') %}
+                                {% for q in range(1, 11) %}
+                                <option value="{{ q }}" {% if sel_qty == (q|string) %}selected{% endif %}>{{ q }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                    </div>
+
+                    <div id="customAmountWrap" style="display:none;">
+                        <label for="customAmount">Custom Dollar Amount</label>
+                        <input type="number" id="customAmount" name="custom_amount" min="10" max="500" step="1" placeholder="e.g. 35" value="{{ purchase_form.get('custom_amount', '') }}" oninput="updatePurchaseTotal()">
+                    </div>
+
+                    <div class="total-pill">
+                        <span>Total</span>
+                        <strong id="purchaseTotalDisplay">$25.00</strong>
+                    </div>
+
+                    <label for="purchaserName">Your Name</label>
+                    <input type="text" id="purchaserName" name="purchaser_name" required placeholder="Your full name" value="{{ purchase_form.get('purchaser_name', '') }}">
+
+                    <label for="purchaserEmail">Your Email</label>
+                    <input type="email" id="purchaserEmail" name="purchaser_email" required placeholder="you@example.com" value="{{ purchase_form.get('purchaser_email', '') }}">
+
+                    <label for="recipientName">Recipient Name <span class="optional-tag">(optional &mdash; auto-registers on first use if blank)</span></label>
+                    <input type="text" id="recipientName" name="recipient_name" placeholder="Leave blank if you don't know yet" value="{{ purchase_form.get('recipient_name', '') }}">
+
+                    <label for="deliveryMethod">How would you like to receive the certificate(s)?</label>
+                    <select id="deliveryMethod" name="delivery_method" required>
+                        {% set sel_del = purchase_form.get('delivery_method', '') %}
+                        <option value="" disabled {% if not sel_del %}selected{% endif %}>Select handoff option...</option>
+                        <option value="Pickup at WWS" {% if sel_del == 'Pickup at WWS' %}selected{% endif %}>Physical card &mdash; Pickup at WWS</option>
+                        <option value="Pickup in Clarksburg" {% if sel_del == 'Pickup in Clarksburg' %}selected{% endif %}>Physical card &mdash; Pickup in Clarksburg</option>
+                        <option value="Pickup in DC (29th St NW)" {% if sel_del == 'Pickup in DC (29th St NW)' %}selected{% endif %}>Physical card &mdash; Pickup in DC (29th St NW)</option>
+                        <option value="8001 Woodmont Delivery" {% if sel_del == '8001 Woodmont Delivery' %}selected{% endif %}>Physical card &mdash; 8001 Woodmont Front Desk</option>
+                        <option value="Mail physical certificate" {% if sel_del == 'Mail physical certificate' %}selected{% endif %}>Mail physical certificate (add address in Notes)</option>
+                        <option value="Digital code by email" {% if sel_del == 'Digital code by email' %}selected{% endif %}>Digital code only (by email)</option>
+                    </select>
+
+                    <label for="gcNotes">Notes / Mailing Address <span class="optional-tag">(optional)</span></label>
+                    <textarea id="gcNotes" name="notes" rows="2" placeholder="Mailing address, gift message, or handoff timing">{{ purchase_form.get('notes', '') }}</textarea>
+
+                    {% if turnstile_enabled %}
+                    <div class="turnstile-wrap">
+                        <div class="cf-turnstile" data-sitekey="{{ turnstile_site_key }}"></div>
+                    </div>
+                    {% elif fallback_purchase %}
+                    <div class="human-box">
+                        <input type="hidden" name="human_token" value="{{ fallback_purchase.token }}">
+                        <label for="humanAnswerBuy" style="margin-bottom:6px;">{{ fallback_purchase.question }}</label>
+                        <input type="text" id="humanAnswerBuy" name="human_answer" inputmode="numeric" required placeholder="Enter number" style="margin-bottom:0;">
+                    </div>
+                    {% endif %}
+
+                    <button type="submit">Reserve Gift Certificate</button>
+                </form>
+                {% endif %}
             </div>
-            {% endif %}
+
+            <!-- BALANCE PANEL -->
+            <div class="tab-panel {% if active_tab == 'balance' %}active{% endif %}" id="panelBalance">
+                <h2>Check Your Balance</h2>
+                <p class="subtitle">Enter the code printed on your Aiara Bakery gift certificate (e.g., <strong>AB-001</strong> or <strong>AB-011-7K4M</strong>) to see your remaining credit.</p>
+
+                {% if lookup_error %}
+                <div class="error-box">{{ lookup_error }}</div>
+                {% endif %}
+
+                <form method="POST" action="/gift-card">
+                    <div style="display:none;" aria-hidden="true"><input type="text" name="website_url" tabindex="-1" autocomplete="off"></div>
+
+                    <label for="serial">Certificate Code</label>
+                    <input type="text" id="serial" name="serial" required placeholder="e.g. AB-001 or AB-011-7K4M" value="{{ serial_input }}" style="text-transform: uppercase;" autocomplete="off">
+
+                    {% if turnstile_enabled %}
+                    <div class="turnstile-wrap">
+                        <div class="cf-turnstile" data-sitekey="{{ turnstile_site_key }}"></div>
+                    </div>
+                    {% elif fallback_lookup %}
+                    <div class="human-box">
+                        <input type="hidden" name="human_token" value="{{ fallback_lookup.token }}">
+                        <label for="humanAnswerLookup" style="margin-bottom:6px;">{{ fallback_lookup.question }}</label>
+                        <input type="text" id="humanAnswerLookup" name="human_answer" inputmode="numeric" required placeholder="Enter number" style="margin-bottom:0;">
+                    </div>
+                    {% endif %}
+
+                    <button type="submit">Check Balance</button>
+                </form>
+
+                {% if result %}
+                <div class="result-box">
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <strong style="color: var(--primary-brown); font-size: 0.95rem;">{{ result.serial_id }}</strong>
+                        <span class="status-pill {% if result.status not in ('Active', 'Partially Redeemed') %}inactive{% endif %}">{{ result.status }}</span>
+                    </div>
+                    <div class="balance-amount">${{ result.remaining_balance }}</div>
+                    <p class="meta">
+                        Original Value: <strong>${{ result.initial_value }}</strong>
+                        {% if result.last_used_date %}<br>Last Used: {{ result.last_used_date }}{% endif %}
+                    </p>
+                </div>
+                {% endif %}
+            </div>
         </div>
 
         <a href="/" class="back-link">&larr; Back to Weekly Bread Order Page</a>
     </div>
+
+    <script>
+        function switchTab(tab) {
+            document.getElementById('tabBtnBuy').classList.toggle('active', tab === 'buy');
+            document.getElementById('tabBtnBalance').classList.toggle('active', tab === 'balance');
+            document.getElementById('panelBuy').classList.toggle('active', tab === 'buy');
+            document.getElementById('panelBalance').classList.toggle('active', tab === 'balance');
+        }
+        function updatePurchaseTotal() {
+            const sel = document.getElementById('gcAmount');
+            const customWrap = document.getElementById('customAmountWrap');
+            const customInput = document.getElementById('customAmount');
+            const qtyEl = document.getElementById('gcQty');
+            const totalEl = document.getElementById('purchaseTotalDisplay');
+            if (!sel || !totalEl) return;
+            const isCustom = sel.value === 'custom';
+            if (customWrap) customWrap.style.display = isCustom ? 'block' : 'none';
+            if (customInput) customInput.required = isCustom;
+            const unit = isCustom ? (parseFloat(customInput.value) || 0) : (parseFloat(sel.value) || 0);
+            const qty = parseInt(qtyEl ? qtyEl.value : '1', 10) || 1;
+            totalEl.textContent = '$' + (unit * qty).toFixed(2);
+        }
+        updatePurchaseTotal();
+    </script>
 </body>
 </html>

@@ -648,14 +648,16 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
             },
         ]
 
-        # 1. Full redemption: AB-001 ($50) on $11 loaf -> Paid (GC AB-001), Venmo box hidden
+        # 1. Full redemption: AB-001 ($50, Recipient blank!) on $11 loaf -> auto-registers recipient on first use
+        gc_rows[0]["Recipient Name"] = ""
+        gc_ws = FakeWorksheet(gc_rows, col1=["Serial ID", "AB-001", "AB-002"])
         orders_ws = FakeWorksheet([])
         gc_log_ws = FakeWorksheet([])
         fake_sheet = FakeSheet({
             "Menu": FakeWorksheet(menu),
             "Settings": FakeWorksheet(fake_settings),
             "Orders": orders_ws,
-            "Gift Cards": FakeWorksheet(gc_rows),
+            "Gift Cards": gc_ws,
             "Gift Card Log": gc_log_ws,
         })
         emails_full = []
@@ -680,6 +682,8 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
         self.assertEqual(gc_log_ws.appended_rows[0][1], "AB-001")
         self.assertEqual(gc_log_ws.appended_rows[0][5], 11.0)
         self.assertEqual(gc_log_ws.appended_rows[0][10], 39.0)
+        # Verify blank Recipient Name (row 2, col 5) was auto-registered on first use!
+        self.assertIn((2, 5, "Linda Chen"), gc_ws.updated_cells)
         body = resp.get_data(as_text=True)
         self.assertIn("Paid in Full with Gift Certificate", body)
         self.assertIn("$39.00", body)
@@ -716,17 +720,49 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
         self.assertIn("Pay $4.00 @aiarabakery", body2)
         self.assertIn("Pay $4.00 with Venmo", emails_split[0])
 
-        # 3. /gift-card standalone balance lookup verifies holder and never leaks PII
-        with patch.object(self.app_mod, "get_sheet", return_value=fake_sheet):
-            ok_lookup = self.client.post("/gift-card", data={"serial": "ab-1", "holder": "Chen"})
-            bad_lookup = self.client.post("/gift-card", data={"serial": "AB-001", "holder": "Stranger"})
+        # 3. /gift-card balance lookup with Cloudflare Turnstile (NO name/email required, zero PII leaked)
+        self.app_mod.app.testing = True
+        with patch.dict(os.environ, {"TURNSTILE_SITE_KEY": "test-site", "TURNSTILE_SECRET_KEY": "test-secret"}), \
+             patch.object(self.app_mod, "get_sheet", return_value=fake_sheet), \
+             patch.object(self.app_mod, "verify_turnstile_token", side_effect=lambda tok, remote_ip="": tok == "valid-tok"):
+            ok_lookup = self.client.post("/gift-card", data={"serial": "ab-1", "cf-turnstile-response": "valid-tok"})
+            bot_lookup = self.client.post("/gift-card", data={"serial": "AB-001", "cf-turnstile-response": "bad-tok"})
         self.assertEqual(ok_lookup.status_code, 200)
         ok_html = ok_lookup.get_data(as_text=True)
         self.assertIn("AB-001", ok_html)
         self.assertIn("$50.00", ok_html)
         self.assertNotIn("sarah@example.com", ok_html)
-        bad_html = bad_lookup.get_data(as_text=True)
-        self.assertIn("couldn&#39;t match", bad_html)
+        self.assertIn("human verification", bot_lookup.get_data(as_text=True).lower())
+
+        # 4. /gift-card/purchase creates suffixed AB-011-XXXX & AB-012-XXXX pending rows without needing recipient name
+        gc_purchase_ws = FakeWorksheet([], col1=["Serial ID"] + [f"AB-{i:03d}" for i in range(1, 11)])
+        purchase_sheet = FakeSheet({"Gift Cards": gc_purchase_ws})
+        purchase_emails = []
+        with patch.dict(os.environ, {"TURNSTILE_SITE_KEY": "test-site", "TURNSTILE_SECRET_KEY": "test-secret"}), \
+             patch.object(self.app_mod, "get_sheet", return_value=purchase_sheet), \
+             patch.object(self.app_mod, "verify_turnstile_token", return_value=True), \
+             patch.object(self.app_mod, "call_brevo_api", side_effect=lambda subj, rcpt, body: purchase_emails.append((subj, rcpt, body))):
+            buy_resp = self.client.post("/gift-card/purchase", data={
+                "amount": "25",
+                "quantity": "2",
+                "purchaser_name": "Hannah Park",
+                "purchaser_email": "hannah@example.com",
+                "recipient_name": "",
+                "delivery_method": "Pickup at WWS",
+                "notes": "Holiday gifts",
+                "cf-turnstile-response": "valid-tok",
+            })
+        self.assertEqual(buy_resp.status_code, 200)
+        buy_html = buy_resp.get_data(as_text=True)
+        self.assertIn("Gift Certificate Reserved!", buy_html)
+        self.assertIn("$50.00", buy_html)
+        # Verify row 12 (AB-011-XXXX) and row 13 (AB-012-XXXX) written to col 1 as Pending Payment
+        col1_vals = [val for (r, c, val) in gc_purchase_ws.updated_cells if c == 1]
+        self.assertEqual(len(col1_vals), 2)
+        self.assertRegex(col1_vals[0], r"^AB-011-[A-HJ-NP-Z2-9]{4}$")
+        self.assertRegex(col1_vals[1], r"^AB-012-[A-HJ-NP-Z2-9]{4}$")
+        self.assertIn(col1_vals[0], purchase_emails[0][2])
+        self.assertIn("$50.00", purchase_emails[0][2])
 
 
 if __name__ == "__main__":

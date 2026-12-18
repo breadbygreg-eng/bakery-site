@@ -1,134 +1,131 @@
-# Aiara Bakery — Gift Certificate Process Guide (SOP)
+# Aiara Bakery — Gift Certificate Process Guide & Flowchart (v2)
 
-This guide covers the complete lifecycle for Aiara Bakery physical gift certificates: **selling & issuing**, **processing & tracking**, **redeeming (online & manual)**, **edge cases**, and **weekly reset / accounting**.
+This updated SOP covers every part of the Aiara Bakery gift certificate lifecycle—including **live online purchasing**, **Cloudflare Turnstile bot protection**, **`AB-011-XXXX` security suffixes**, **first-use recipient auto-registration**, **redeeming**, **refunds/voids**, and **bookkeeping**.
 
 ---
 
-## Quick System Overview
+## End-to-End Process Chart
 
-All gift certificate data lives in two **persistent tabs** inside **Aiara Bakery Orders** (never cleared or reset weekly):
+```mermaid
+flowchart TD
+    subgraph ISSUANCE["1. Selling & Issuing"]
+        A1["Customer buys online at aiarabakery.com/gift-card\n(Turnstile protected, Recipient Name optional,\nworks even when Store Status = Closed)"]
+        A2["Greg issues manually via\nBakery Tools -> Gift Cards -> Issue New Gift Card\nor bulk batch in Gift Cards tab"]
+        A1 --> B1["Server generates AB-011-XXXX (4-char security suffix)\nWrites A:G + M to Gift Cards as Pending Payment\nEmails Purchaser + BCC Greg"]
+        A2 --> B2["Generates AB-011-XXXX\nWrites A:G to Gift Cards\n(Paid or Pending Payment)"]
+    end
 
-| Tab | Role | Edit Manually? |
-|---|---|---|
-| **`Gift Cards`** | Master registry (`AB-001`, `AB-002`, ...). Tracks issue date, purchaser/recipient, payment status, initial value, and live remaining balance. | Columns `A:G`, `J`, `M` only. **Never type in `H`, `I`, `K`, or `L`**—they auto-calculate from Row-1 formulas. |
-| **`Gift Card Log`** | Append-only audit ledger of every redemption, split payment, and refund/reversal. | Normally updated automatically by the website or **🍞 Bakery Tools**. Never delete rows here. |
-| **`Orders`** | Weekly bake fulfillment. Columns `J` (`Payment Status`), `K` (`Payment Method`), and `L` (`Gift Card Ref`) record gift card usage without affecting `Menu`, `Pack List`, or `Bake Tally`. | Managed automatically; safe to archive/clear weekly. |
+    subgraph ACTIVATION["2. Payment & Auto-Activation"]
+        B1 --> C1["Purchaser sends Venmo/Zelle\n(single card OR batch total, e.g. 2 x $25 = $50)"]
+        C1 --> C2["PaymentWatcher.gs matches payer / memo\nFlips Gift Cards!F -> Paid (Venmo/Zelle)"]
+        C2 --> D["Gift Cards!K Status auto-flips to ACTIVE"]
+        B2 -->|Paid| D
+        B2 -->|Pending Payment| C1
+    end
+
+    subgraph BALANCE["3. Balance Check Anytime"]
+        D -.-> E1["Customer visits aiarabakery.com/gift-card?tab=balance\nEnters Code + Cloudflare Turnstile\n(No giver name required; zero PII exposed)"]
+        D -.-> E2["Greg runs Bakery Tools -> Check Gift Card Balance"]
+    end
+
+    subgraph REDEMPTION["4. Redeeming & First-Use Auto-Registration"]
+        D --> F1["Online: Customer enters code on aiarabakery.com checkout"]
+        D --> F2["Manual: Greg selects Orders row ->\nBakery Tools -> Redeem Gift Card on Selected Order"]
+        F1 --> G["Auto-Register Recipient:\nIf Gift Cards!E is blank, fills in redeemer's name!"]
+        F2 --> G
+        G --> H["Appends immutable row to Gift Card Log\nBYROW formulas auto-update Gift Cards H, I, K, L"]
+        H --> I{"Order Covered\nin Full?"}
+        I -->|Yes| J1["Orders!J = Paid (GC AB-011-XXXX)\nVenmo/Zelle hidden on receipt\nPayment Watcher ignores order"]
+        I -->|Partial / Split| J2["Orders!J = GC AB-011-XXXX -$X (Pending $Y)\nReceipt prompts Venmo/Zelle for $Y only"]
+        J2 --> J3["PaymentWatcher.gs clears $Y Venmo/Zelle ->\nOrders!J = Paid (GC AB-011-XXXX + Venmo/Zelle)"]
+    end
+```
+
+---
+
+## What Changed in v2 (Quick Summary)
+
+| Area | What's New |
+|---|---|
+| **Serial Number Format** | `AB-001`–`AB-010` stay valid as legacy codes. Starting at **`AB-011`**, every new card automatically gets a 4-character handwritten-friendly security suffix (no `0/O/1/I/L`), e.g. **`AB-011-7K4M`**. |
+| **Live Online Purchasing** | Customers can buy 1–10 certificates ($10–$500 each) anytime via the **"Buy Gift Card"** button on `/` or at **`aiarabakery.com/gift-card`**—without touching `Orders`, `Menu` inventory, `Pack List`, or `Bake Tally`. |
+| **Unknown Recipients** | `Recipient Name` is **optional** at purchase. The first time the recipient uses the card (online or manually), their name is **automatically registered** into `Gift Cards!E`! |
+| **Balance Checker (`/gift-card`)** | **No purchaser/recipient name required** anymore. Protected by **Cloudflare Turnstile** (with an automatic built-in math human check active until you paste your Cloudflare keys into Vercel). Returns only `Status` and `Remaining Balance` (never PII). |
+| **Batch Auto-Activation** | If someone buys multiple cards online (e.g., `2 × $25 = $50`) and sends one `$50` Venmo/Zelle payment, `PaymentWatcher.gs` automatically activates **all** of their pending cards at once. |
 
 ---
 
 ## 1. Selling & Issuing Gift Certificates
 
-### Option A: Single Certificate (Standard Sale)
-1. Collect payment via **Venmo (`@aiarabakery`)**, **Zelle (`breadbygreg@gmail.com`)**, or **Cash**—or issue as **`Pending Payment`** if they haven't sent payment yet.
-2. In **Aiara Bakery Orders**, click **🍞 Bakery Tools → 🎁 Gift Cards → Issue New Gift Card**.
-3. Follow the 5 quick prompts:
-   - **Purchaser name** (optional if walk-up/anonymous)
-   - **Purchaser email or phone** (optional)
-   - **Recipient name** (optional—leave blank if unknown)
-   - **Initial dollar value** (e.g., `25`, `50`)
-   - **Purchase payment status**: `Paid (Venmo)`, `Paid (Zelle)`, `Paid (Cash)`, `Pending Payment`, or `Comp`
-4. The script auto-assigns the next sequential serial number (e.g., `AB-011`) and writes columns `A:G`. Columns `H:L` immediately calculate `Remaining Balance` and `Status`.
-5. **Write the exact Serial ID (`AB-XXX`) on the physical certificate** before handing or mailing it out.
+### Option A: Online Customer Purchase (`aiarabakery.com/gift-card`)
+1. Customer clicks **"Buy Gift Card"** on your homepage (works even when `Store Status` is `Closed` between bakes).
+2. They choose amount (`$25`, `$50`, `$75`, `$100`, or custom `$10`–`$500`), quantity (`1`–`10`), their name & email, handoff/delivery preference (WWS / Clarksburg / DC / Woodmont / Mail / Digital code), and optional `Recipient Name`.
+3. The site reserves sequential suffixed serial(s) (`AB-011-7K4M`, ...) directly in **`Gift Cards`** as **`Pending Payment`** (cannot be redeemed until paid) and emails the purchaser (BCC'ing `greg@aiarabakery.com`) with Venmo/Zelle instructions.
+4. When Venmo/Zelle lands, **`PaymentWatcher.gs`** automatically flips Column `F` to `Paid (Venmo)` / `Paid (Zelle)` and the card becomes **`Active`**.
+5. Write the reserved serial code(s) on your physical certificate(s) and deliver/mail per their chosen handoff option.
 
-> **Pending Payment Auto-Activation:** If you hand out or mail a certificate before Venmo/Zelle arrives, set Column `F` (`Purchase Payment`) to **`Pending Payment`**. The card's `Status` stays `Pending Payment` (blocking redemption until paid). When the purchaser's Venmo/Zelle payment arrives for the exact initial value (or includes `AB-XXX` in the memo), `PaymentWatcher.gs` automatically flips Column `F` to `Paid (Venmo)` or `Paid (Zelle)`, making the card **`Active`**.
+### Option B: Manual Issuance (Walk-Up / Direct Sale)
+1. In **Aiara Bakery Orders**, click **🍞 Bakery Tools → 🎁 Gift Cards → Issue New Gift Card**.
+2. Enter Purchaser, Contact, Recipient *(leave blank if unknown)*, Dollar Value, and Payment Status (`Paid (Venmo)`, `Paid (Zelle)`, `Paid (Cash)`, `Pending Payment`, or `Comp`).
+3. The script assigns the next `AB-NNN-XXXX` code and writes `A:G`. Write that exact code on the physical certificate.
 
-### Option B: Bulk Batch Issuance (e.g., 10 × $25 Cards, Unknown Recipients)
-1. On the **`Gift Cards`** tab, enter the sequential serials in Column `A` (`AB-001` through `AB-010`), `Issue Date` in `B`, `Purchaser Name`/`Contact` in `C:D` (if known—leave blank if unknown), leave `Recipient Name` (`E`) blank, select the `Purchase Payment` dropdown in `F`, enter `25` in `G`, and add an optional note in `M`.
-2. **Leave columns `H`, `I`, `J`, `K`, and `L` blank**—they automatically populate `$0.00`, `$25.00`, and `Active`.
-3. When each recipient eventually uses their card online or at pickup, **`Gift Card Log`** automatically captures their real name and email on the redemption row (and you can optionally copy their name into `Gift Cards!E` if you'd like).
-
-> **Note on Blank Purchaser/Recipient:** When `Purchaser` and `Recipient` are blank on a batch, anyone holding the physical serial code can redeem it online at `aiarabakery.com` and check its balance at `aiarabakery.com/gift-card`. If you fill in `Purchaser Name` on a bulk batch, recipients will need either the purchaser's name or their own name (once added to Col `E`) to use the `/gift-card` balance checker.
+### Option C: Bulk Batch Issuance (e.g., 10 × $25 Cards)
+1. Either run **Issue New Gift Card** or enter sequential codes in `Gift Cards` (`A:G` + `M`, leaving `H`, `I`, `K`, `L` blank so Row-1 `BYROW` formulas auto-calculate).
+2. Leave `Recipient Name` (`E`) blank—each card will auto-register to its recipient the first time they use it.
 
 ---
 
-## 2. Processing & Tracking (Day-to-Day Operations)
+## 2. Redeeming & First-Use Auto-Registration
 
-### Status Definitions (Auto-Calculated in Column `K`)
-- **`Active`** *(Green)* — Paid and unused (`Remaining Balance = Initial Value`). Ready to redeem.
-- **`Partially Redeemed`** *(Yellow)* — Used on one or more orders, with remaining credit > $0.00.
-- **`Redeemed`** *(Gray)* — Balance has reached $0.00. Cannot be used again.
-- **`Pending Payment`** *(Blue)* — Issued, waiting on purchaser's payment. Blocked from redemption until paid.
-- **`Void` / `Expired`** *(Red)* — Manually disabled via Column `J` (`Manual Override`). Blocked from redemption.
+### Online Redemption (Customer enters code at `aiarabakery.com`)
+- Customer types their code (`AB-001` or `AB-011-7K4M`, case-insensitive) into the optional **Gift Certificate Code** field at checkout.
+- **First-use auto-registration:** If `Gift Cards!E` (`Recipient Name`) is blank, the site automatically writes the customer's name there!
+- **Full Coverage (`Order Total <= Remaining Balance`):**
+  - Appends a `Redemption` row to **`Gift Card Log`**.
+  - Writes `Orders!J = Paid (GC AB-011-7K4M)`, `Orders!K = Gift Certificate`, `Orders!L = AB-011-7K4M (-$11.00)`.
+  - Confirmation page & email hide Venmo/Zelle and show remaining balance.
+- **Split Payment (`Order Total > Remaining Balance`):**
+  - Uses the entire remaining balance (card flips to `Redeemed`).
+  - Keeps `Orders!I` at the full gross order total and sets `Orders!J = GC AB-011-7K4M -$11.00 (Pending $4.00)`.
+  - Confirmation page & email request **only** the remainder (`$4.00`).
+  - When that Venmo/Zelle arrives, **`PaymentWatcher.gs`** marks `Orders!J` as **`Paid (GC AB-011-7K4M + Venmo)`** (even if the remainder is `$4.00`—never confused with a VIP `$4` upgrade).
+- **Invalid / Pending / Empty Code:** Order still goes through as normal `Pending` (so customers never miss the 8:00 PM cutoff), with a friendly note on receipt + email that full payment is due via Venmo/Zelle.
 
-### Checking a Customer's Remaining Balance
-- **For Greg (in Sheets):** Open the **`Gift Cards`** tab or click **🍞 Bakery Tools → 🎁 Gift Cards → Check Gift Card Balance** and enter `AB-XXX`.
-- **For Customers (self-serve):**
-  - Every order confirmation page and receipt email prints their updated remaining balance automatically.
-  - They can also check anytime (even when the store is closed) at **`https://aiarabakery.com/gift-card`**.
-
----
-
-## 3. Redeeming Gift Certificates
-
-### Flow A: Online Redemption (Customer enters `AB-XXX` at `aiarabakery.com`)
-Everything happens automatically when the customer submits their weekly bread order:
-1. Customer enters their code (e.g., `AB-001` or `ab-1`—auto-normalized) in the optional **Gift Certificate Code** box on the checkout form.
-2. The server verifies the card on **`Gift Cards`** (must be `Active` or `Partially Redeemed` with balance > $0) and recalculates the order total against **`Menu`** prices.
-3. **Full Coverage** *(Example: $11.00 loaf paid with $25.00 card `AB-001`)*:
-   - Appends an `$11.00` `Redemption` row to **`Gift Card Log`** (`Balance After = $14.00`).
-   - Writes to **`Orders`**:
-     - `Order Total` (`I`): `$11.00`
-     - `Payment Status` (`J`): `Paid (GC AB-001)`
-     - `Payment Method` (`K`): `Gift Certificate`
-     - `Gift Card Ref` (`L`): `AB-001 (-$11.00)`
-   - **Customer receipt & email:** Hides the Venmo/Zelle box and displays **"Paid in Full with Gift Certificate AB-001 — Remaining Balance: $14.00"**.
-   - **Payment Watcher:** Sees `Paid (GC AB-001)` and skips it—zero false "unpaid" alerts.
-4. **Partial / Split Payment** *(Example: $15.00 loaf paid with $11.00 remaining on `AB-001`)*:
-   - Applies the remaining `$11.00` to **`Gift Card Log`** (`Balance After = $0.00`, card flips to `Redeemed`).
-   - Writes to **`Orders`**:
-     - `Order Total` (`I`): `$15.00` *(full retail value preserved for sales reporting)*
-     - `Payment Status` (`J`): `GC AB-001 -$11.00 (Pending $4.00)`
-     - `Payment Method` (`K`): `Gift Certificate + Venmo/Zelle`
-     - `Gift Card Ref` (`L`): `AB-001 (-$11.00)`
-   - **Customer receipt & email:** Shows the itemized deduction and prompts Venmo/Zelle for **only $4.00**.
-   - **Payment Watcher:** Matches the incoming `$4.00` Venmo/Zelle transfer (without confusing it for a VIP `$4` upgrade) and updates `Orders!J` to **`Paid (GC AB-001 + Venmo)`** (or `+ Zelle`).
-5. **Invalid / Empty / Void Code:**
-   - Never blocks the customer from reserving their bread before the 8:00 PM cutoff.
-   - Records the order as normal `Pending`, notes the reason in `Orders!H`, and tells the customer on the confirmation page & email that full payment is due via Venmo/Zelle.
-
-### Flow B: Manual / In-Person Redemption (Pickup, Email, or VIP Add-on)
-Use this when a customer hands you a physical certificate at pickup, puts the code in Notes, uses two cards on one order, or applies a gift card to a VIP add-on/extra loaf:
-1. Click the customer's row on the **`Orders`** tab.
+### Manual Redemption (Pickup, Two Cards, or VIP Add-ons)
+1. Click the order row on **`Orders`**.
 2. Click **🍞 Bakery Tools → 🎁 Gift Cards → Redeem Gift Card on Selected Order**.
-3. Type the serial ID (e.g., `AB-001`) and press OK.
-4. The script automatically logs the redemption in **`Gift Card Log`**, deducts up to the remaining balance, and updates `Orders!J:L`. *(If paying with two cards, simply run this twice on the same row—each card gets its own log row.)*
+3. Enter the code (`AB-001` or `AB-011-7K4M`). Recipient auto-registers if blank, **`Gift Card Log`** updates, and `Orders!J:L` updates cleanly.
 
-### Flow C: Using a Gift Card Toward Monthly VIP Dues ($30)
-1. Append a row to **`Gift Card Log`** with `Action = VIP Dues`, the `Serial ID`, customer name/email, and `Amount Applied` (e.g., `25.00` or `30.00`).
-2. Update **`Bread Subscriptions!D`** (`Last Date Paid`) once the full `$30.00` is covered (if partial, collect the remaining `$5.00` via Venmo/Zelle).
-
----
-
-## 4. Cancellations, Refunds & Voiding
-
-- **Order Canceled / Loaf Sold Out (Restore Card Balance):**
-  - **Never delete rows** from **`Gift Card Log`**.
-  - Click **🍞 Bakery Tools → 🎁 Gift Cards → Reverse / Refund Redemption**, enter the Serial ID, dollar amount to restore (e.g., `11.00`), and reason.
-  - This appends a negative `Reversal` row (`-11.00`) to `Gift Card Log`. `Remaining Balance` and `Status` automatically revert with a complete audit trail.
-- **Lost, Damaged, or Voided Certificate:**
-  - Click **🍞 Bakery Tools → 🎁 Gift Cards → Void Gift Card** (or select `Void` in `Gift Cards` Column `J`).
-  - If replacing a lost card, void the old serial, issue a new serial for the exact remaining balance, and note `"Replacement for AB-XXX"` in Column `M`.
+### Cancellations, Refunds & Voiding
+- **Order Canceled / Refund to Card:** Never delete rows from **`Gift Card Log`**. Click **🍞 Bakery Tools → 🎁 Gift Cards → Reverse / Refund Redemption** to append a negative `Reversal` row—balance and status automatically restore with a complete audit trail.
+- **Void / Replace Lost Card:** Click **🍞 Bakery Tools → 🎁 Gift Cards → Void Gift Card** (sets `Manual Override = Void` in Col `J`). To replace, issue a new card for the remaining balance and note `"Replacement for AB-XXX"` in Col `M`.
 
 ---
 
-## 5. Weekly Bake Reset & Bookkeeping
+## 3. Weekly Reset & Accounting
 
-### Weekly Order Reset / Archiving
-- Update `Settings!B4` (`Current Bake Start`) and `Settings!B5` (`Next Bake Date`)—or archive/delete old rows from **`Orders`**—exactly as usual.
-- **`Gift Cards`** and **`Gift Card Log`** have zero formulas pointing to **`Orders`**, so balances and history stay 100% intact across resets.
-
-### Bookkeeping (Avoid Double-Counting Revenue)
-- **When you sell a certificate (e.g., 10 × $25 = $250):** Cash collected is **Gift Card Liability (Deferred Revenue)**—not bread revenue yet.
-- **When a customer redeems a certificate for bread:** Revenue is recognized in **`Orders!I`** (`Order Total`) for that bake week.
-- **Check Outstanding Liability Anytime:** Use this formula in any summary cell:
+- **Weekly Bake Reset:** Update `Settings!B4` / `Settings!B5` or archive old `Orders` rows as usual. Neither **`Gift Cards`** nor **`Gift Card Log`** depends on `Orders`, so balances and history are 100% preserved.
+- **Deferred Revenue vs. Bread Sales:** Money collected when selling a certificate (`Gift Cards!G`) is **Gift Card Liability**; earned bread revenue is recorded in **`Orders!I`** when loaves are baked. Check total open liability anytime with:
   ```excel
   =SUMIFS('Gift Cards'!I2:I, 'Gift Cards'!K2:K, "Active") + SUMIFS('Gift Cards'!I2:I, 'Gift Cards'!K2:K, "Partially Redeemed")
   ```
 
 ---
 
-## One-Time Apps Script Setup Checklist
-1. Open **Aiara Bakery Orders → Extensions → Apps Script**.
-2. Replace `PaymentWatcher.gs` with `scripts/payment_watcher.gs`.
-3. Create `GiftCards.gs` and paste `scripts/gift_cards.gs`.
-4. Add the `🎁 Gift Cards` submenu block right before `.addToUi();` inside `onOpen()`, click **Save**, and reload the spreadsheet.
+## 4. Setup Checklist (Update Your Files + Turnstile Keys)
+
+### A. Update Your Two Apps Script Files in `Aiara Bakery Orders`
+Open **Aiara Bakery Orders → Extensions → Apps Script**:
+1. **`PaymentWatcher.gs`** — Replace with the latest `scripts/payment_watcher.gs` *(adds `AB-011-XXXX` memo matching + multi-card batch purchase activation + Drew Sample alias + GC split-payment handling)*.
+2. **`GiftCards.gs`** — Create/replace with the latest `scripts/gift_cards.gs` *(generates `AB-011-XXXX` suffixes + auto-registers blank recipients on manual redemption)*.
+3. **`Code.gs` (`onOpen()`)** — Make sure the `🎁 Gift Cards` submenu block is right before `.addToUi();`, then click **Save** and reload the sheet.
+
+### B. Turn On Cloudflare Turnstile in Vercel (2 Minutes, Free)
+*(Right now the site automatically uses its built-in signed human math check so you're already protected—Turnstile switches on automatically the instant you add these two keys!)*
+1. Log into `https://dash.cloudflare.com` → **Turnstile** → **Add Widget**.
+2. Name: `Aiara Bakery`, Hostnames: `aiarabakery.com` and `www.aiarabakery.com`, Widget Mode: **Managed** (recommended).
+3. Copy the **Site Key** and **Secret Key**.
+4. In **Vercel → Your `bakery-site` Project → Settings → Environment Variables**, add:
+   - `TURNSTILE_SITE_KEY` = *(your Site Key)*
+   - `TURNSTILE_SECRET_KEY` = *(your Secret Key)*
+5. Trigger a quick redeploy in Vercel—Cloudflare Turnstile will automatically replace the fallback check on both **Buy a Gift Certificate** and **Check Balance**!
