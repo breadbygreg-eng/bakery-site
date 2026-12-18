@@ -530,7 +530,7 @@
                 {% if details.get('show_special_delivery') %}
                 <div id="deliveryArea" class="logistics-area" style="border: 1px solid var(--accent-gold);">
                     <div style="background: #fdfaf5; border-left: 3px solid var(--accent-gold); padding: 10px 12px; margin-bottom: 12px; font-size: 0.88rem; color: #4a3a32; line-height: 1.45;">
-                        <strong>Wednesday 12/23 Delivery (+$5.00):</strong> Delivery is available within <strong>10 miles of Washington Waldorf School or Clarksburg, MD</strong> &mdash; either way it is a flat <strong>$5.00</strong> added to your order.
+                        <strong>{{ details['special_delivery_option'] }}:</strong> {{ details['special_delivery_note'] }}
                     </div>
                     <label for="deliveryAddress">Delivery Address *</label>
                     <input type="text" id="deliveryAddress" name="delivery_address" placeholder="Street address, City, State, ZIP" autocomplete="street-address" style="margin-bottom: 0;">
@@ -659,7 +659,7 @@
             if (upgradeTotal > 0) parts.push('<strong>$' + upgradeTotal.toFixed(2) + '</strong> Multi-grain upgrade');
             if (extraLoafTotal > 0) parts.push('<strong>$' + extraLoafTotal.toFixed(2) + '</strong> extra loaf(s) (1 loaf included in VIP; additional loaves billed at retail)');
             if (addonTotal > 0) parts.push('<strong>$' + addonTotal.toFixed(2) + '</strong> Holiday Add-on (full price, not included in subscription)');
-            if (deliveryFee > 0) parts.push('<strong>$' + deliveryFee.toFixed(2) + '</strong> 12/23 delivery fee');
+            if (deliveryFee > 0) parts.push('<strong>$' + deliveryFee.toFixed(2) + '</strong> delivery fee');
             notice.innerHTML =
                 '<strong>Additional Payment Due: $' + totalDue.toFixed(2) + '</strong><br>' +
                 parts.join(' + ') + '. Please Venmo <strong>$' + totalDue.toFixed(2) + '</strong> to <strong>@aiarabakery</strong> (or Zelle <strong>breadbygreg@gmail.com</strong>).';

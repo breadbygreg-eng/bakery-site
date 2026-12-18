@@ -520,10 +520,10 @@
                     </div>
 
                     {% if details.get('show_special_delivery') %}
-                    <!-- Temporary 12/23 Delivery -->
+                    <!-- Configurable Delivery Option -->
                     <div id="deliveryArea" style="display:none; margin-top: 12px; margin-bottom: 15px; background: #fff; padding: 14px; border-radius: 4px; border: 1px solid var(--accent-gold);">
                         <div style="background: #fdfaf5; border-left: 3px solid var(--accent-gold); padding: 10px 12px; margin-bottom: 12px; font-size: 0.88rem; color: #4a3a32; line-height: 1.45;">
-                            <strong>Wednesday 12/23 Delivery (+$5.00):</strong> Delivery is available within <strong>10 miles of Washington Waldorf School or Clarksburg, MD</strong> &mdash; either way it is a flat <strong>$5.00</strong> added to your order.
+                            <strong>{{ details['special_delivery_option'] }}:</strong> {{ details['special_delivery_note'] }}
                         </div>
                         <label for="deliveryAddress">Delivery Address *</label>
                         <input type="text" id="deliveryAddress" name="delivery_address" placeholder="Street address, City, State, ZIP" autocomplete="street-address" style="margin-bottom: 0;">
@@ -654,7 +654,7 @@
                 return;
             }
             if (itemCount === 0 && deliveryFee > 0) {
-                bar.innerHTML = '<strong>12/23 Delivery selected:</strong> +$' + deliveryFee.toFixed(2) + ' will be added to your order total.';
+                bar.innerHTML = '<strong>Delivery selected:</strong> +$' + deliveryFee.toFixed(2) + ' will be added to your order total.';
             } else if (deliveryFee > 0) {
                 bar.innerHTML = '<strong>Estimated Total: $' + grandTotal.toFixed(2) + '</strong> <span style="color:#666;font-size:0.88rem;">(Bread: $' + itemsTotal.toFixed(2) + ' + $' + deliveryFee.toFixed(2) + ' delivery)</span>';
             } else {

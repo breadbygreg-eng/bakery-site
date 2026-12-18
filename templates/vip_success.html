@@ -62,7 +62,7 @@
                     {% endif %}
                     {% if delivery_fee_float is defined and delivery_fee_float > 0 %}
                         <tr>
-                            <td style="color: var(--primary-brown);">12/23 Delivery Fee</td>
+                            <td style="color: var(--primary-brown);">Delivery Fee</td>
                             <td class="qty-col">+${{ delivery_fee }}</td>
                         </tr>
                     {% endif %}
@@ -116,7 +116,7 @@
                     One-off Holiday Add-on: <strong>${{ addon_total }}</strong> (full price &mdash; not included in your subscription).
                 {% endif %}
                 {% if delivery_fee_float is defined and delivery_fee_float > 0 %}
-                    12/23 Delivery fee: <strong>${{ delivery_fee }}</strong>.
+                    Delivery fee: <strong>${{ delivery_fee }}</strong>.
                 {% endif %}
             </p>
             <p style="margin: 0;">Please send <strong>${{ total_due }}</strong> via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>breadbygreg@gmail.com</strong>).</p>

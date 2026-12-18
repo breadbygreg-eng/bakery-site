@@ -847,12 +847,12 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
         self.assertEqual(orders_ws.appended_rows[0][8], "$16.00")
         self.assertEqual(orders_ws.appended_rows[0][9], "Pending")
         ok_html = ok_resp.get_data(as_text=True)
-        self.assertIn("12/23 Delivery Fee", ok_html)
+        self.assertIn("Delivery Fee", ok_html)
         self.assertIn("+$5.00", ok_html)
         self.assertIn("$16.00", ok_html)
         self.assertIn("Delivery Address:", ok_html)
         self.assertIn("123 Maple Ln, Clarksburg, MD 20871", ok_html)
-        self.assertIn("12/23 Delivery Fee", reg_emails[0])
+        self.assertIn("Delivery Fee", reg_emails[0])
         self.assertIn("Delivery Address:", reg_emails[0])
         self.assertIn("123 Maple Ln, Clarksburg, MD 20871", reg_emails[0])
 
@@ -891,19 +891,54 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
         self.assertEqual(vip_orders_ws.appended_rows[0][5], "4800 Sangamore Rd, Bethesda, MD 20816")
         self.assertEqual(vip_orders_ws.appended_rows[0][8], "VIP + $5.00")
         self.assertEqual(vip_orders_ws.appended_rows[0][9], "Paid (Pending $5.00)")
-        # Standing Last Delivery must NOT be overwritten with one-off 12/23 delivery
+        # Standing Last Delivery must NOT be overwritten with one-off delivery
         self.assertEqual(recorded_last[0], ("dsample@washingtonwaldorf.org", "1x Country Bread - Large", ""))
         vip_html = vip_resp.get_data(as_text=True)
         self.assertIn("Payment Due Now: $5.00", vip_html)
-        self.assertIn("12/23 Delivery fee", vip_html)
+        self.assertIn("Delivery fee", vip_html)
         self.assertIn("4800 Sangamore Rd, Bethesda, MD 20816", vip_html)
         self.assertIn("Payment Due Now: $5.00", vip_emails[0])
         self.assertIn("Delivery Address:", vip_emails[0])
 
-        # Multi-grain VIP + 12/23 Delivery = $4 + $5 = $9.00
+        # Multi-grain VIP + Delivery = $4 + $5 = $9.00
         self.assertEqual(vip_mg_resp.status_code, 200)
         self.assertEqual(vip_orders_ws.appended_rows[1][8], "VIP + $9.00")
         self.assertEqual(vip_orders_ws.appended_rows[1][9], "Paid (Pending $9.00)")
+
+        # 5. Settings-driven reuse: dormant after expiry, instant kill switch, future snow-day reuse, and full-time mode
+        future_dt = datetime(2027, 2, 16, 12, 0, tzinfo=ny)
+        # Dormant after 12/21/2026
+        self.assertFalse(self.app_mod.is_special_delivery_available(
+            future_dt,
+            settings={"Delivery Enabled": "Yes", "Delivery Expires": "12/21/2026"},
+        ))
+        # Instant kill switch overrides active expiry
+        self.assertFalse(self.app_mod.is_special_delivery_available(
+            datetime(2026, 12, 19, 12, 0, tzinfo=ny),
+            settings={"Delivery Enabled": "No", "Delivery Expires": "12/21/2026"},
+        ))
+        # Re-enabled for a future school closure with custom label & fee
+        reused_settings = {
+            "Delivery Enabled": "Yes",
+            "Delivery Expires": "02/17/2027",
+            "Delivery Option Label": "Delivery - Friday 2/19 (+$6)",
+            "Delivery Fee": "$6.00",
+            "Delivery Note": "Snow day delivery within 10 miles.",
+        }
+        reused_cfg = self.app_mod.get_delivery_config(settings=reused_settings, now_ny=future_dt)
+        self.assertTrue(reused_cfg["available"])
+        self.assertEqual(reused_cfg["option_label"], "Delivery - Friday 2/19 (+$6)")
+        self.assertEqual(reused_cfg["fee"], 6.0)
+        self.assertEqual(self.app_mod.get_delivery_fee("Delivery - Friday 2/19 (+$6)", reused_settings), 6.0)
+        # Full-time permanent delivery (Enabled=Yes, Delivery Expires blank or 'Always')
+        self.assertTrue(self.app_mod.is_special_delivery_available(
+            datetime(2028, 6, 1, 12, 0, tzinfo=ny),
+            settings={"Delivery Enabled": "Yes", "Delivery Expires": "", "Delivery Option Label": "Local Delivery (+$5)"},
+        ))
+        self.assertTrue(self.app_mod.is_special_delivery_available(
+            datetime(2028, 6, 1, 12, 0, tzinfo=ny),
+            settings={"Delivery Enabled": "Yes", "Delivery Expires": "Always"},
+        ))
 
 
 if __name__ == "__main__":

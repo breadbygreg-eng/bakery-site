@@ -23,34 +23,113 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 app = Flask(__name__, template_folder='../templates', static_folder=STATIC_DIR, static_url_path='/static')
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 86400
 
-# --- TEMPORARY 12/23 DELIVERY PROMO (active through Mon 12/21/2026 11:59 PM ET) ---
+# --- CONFIGURABLE DELIVERY OPTION (Settings-driven; dormant automatically after Delivery Expires) ---
 SPECIAL_DELIVERY_OPTION = "Delivery - Wednesday 12/23 (+$5)"
 SPECIAL_DELIVERY_FEE = 5.00
 SPECIAL_DELIVERY_EXPIRES_AT = datetime(2026, 12, 22, 0, 0, 0, tzinfo=ZoneInfo("America/New_York"))
+DEFAULT_DELIVERY_NOTE = (
+    "Delivery is available within 10 miles of Washington Waldorf School or Clarksburg, MD "
+    "— either way it is a flat $5.00 added to your order."
+)
 
 
-def is_special_delivery(logistics_choice):
-    """Return True when the customer selected the temporary 12/23 delivery option."""
-    return (logistics_choice or "").strip() == SPECIAL_DELIVERY_OPTION
+def _parse_delivery_expiry(expires_raw):
+    """Parse an inclusive end date (MM/DD/YYYY, MM/DD/YY, or YYYY-MM-DD) into an exclusive next-midnight ET datetime."""
+    cleaned = str(expires_raw or "").strip()
+    if not cleaned:
+        return None
+    for fmt in ("%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d"):
+        try:
+            dt = datetime.strptime(cleaned, fmt).replace(tzinfo=ZoneInfo("America/New_York"))
+            return dt + timedelta(days=1)
+        except ValueError:
+            continue
+    return None
 
 
-def is_special_delivery_available(now_ny=None):
-    """Return True while the temporary 12/23 delivery option is within its 3-day ordering window."""
+def get_delivery_config(settings=None, now_ny=None):
+    """
+    Resolve delivery settings from the Settings tab (falling back to built-in defaults):
+    - Delivery Enabled: 'Yes' (active subject to Delivery Expires) or 'No'/'Off' (dormant)
+    - Delivery Expires: inclusive end date in ET (e.g. '12/21/2026'); leave blank or 'Always' when Enabled='Yes' for full-time delivery
+    - Delivery Option Label: dropdown text (default: 'Delivery - Wednesday 12/23 (+$5)')
+    - Delivery Fee: flat fee in dollars (default: 5.00)
+    - Delivery Note: eligibility note shown above the Delivery Address input
+    """
+    cfg = settings or {}
     current = now_ny or datetime.now(ZoneInfo("America/New_York"))
-    return current < SPECIAL_DELIVERY_EXPIRES_AT
+
+    enabled_raw = str(cfg.get("Delivery Enabled", "")).strip().lower()
+    expires_raw = str(cfg.get("Delivery Expires", "")).strip()
+    option_label = str(cfg.get("Delivery Option Label", "")).strip() or SPECIAL_DELIVERY_OPTION
+    note = str(cfg.get("Delivery Note", "")).strip() or DEFAULT_DELIVERY_NOTE
+
+    fee_raw = cfg.get("Delivery Fee", "")
+    if str(fee_raw).strip() != "":
+        try:
+            fee = round(max(0.0, float(str(fee_raw).replace("$", "").replace(",", "").strip())), 2)
+        except (ValueError, TypeError):
+            fee = SPECIAL_DELIVERY_FEE
+    else:
+        fee = SPECIAL_DELIVERY_FEE
+
+    if enabled_raw in ("no", "false", "off", "0", "disabled"):
+        available = False
+    elif enabled_raw in ("yes", "true", "on", "1", "active", "enabled"):
+        if not expires_raw or expires_raw.lower() in ("always", "never", "none", "permanent", "full-time", "full time"):
+            available = True
+        else:
+            expires_at = _parse_delivery_expiry(expires_raw)
+            available = bool(expires_at and current < expires_at)
+    elif expires_raw:
+        if expires_raw.lower() in ("always", "never", "none", "permanent", "full-time", "full time"):
+            available = True
+        else:
+            expires_at = _parse_delivery_expiry(expires_raw)
+            available = bool(expires_at and current < expires_at)
+    else:
+        available = current < SPECIAL_DELIVERY_EXPIRES_AT
+
+    return {
+        "available": available,
+        "option_label": option_label,
+        "fee": fee,
+        "note": note,
+        "expires_raw": expires_raw,
+    }
 
 
-def get_delivery_fee(logistics_choice):
-    """Return the flat $5.00 delivery fee when the 12/23 delivery option is selected."""
-    return SPECIAL_DELIVERY_FEE if is_special_delivery(logistics_choice) else 0.0
+def is_special_delivery(logistics_choice, settings=None):
+    """Return True when the customer selected the configurable paid delivery option."""
+    clean = (logistics_choice or "").strip()
+    if not clean:
+        return False
+    configured_label = str((settings or {}).get("Delivery Option Label", "")).strip()
+    if clean == SPECIAL_DELIVERY_OPTION or (configured_label and clean == configured_label):
+        return True
+    return bool(re.match(r"^(?:local\s+)?delivery\b", clean, re.IGNORECASE))
+
+
+def is_special_delivery_available(now_ny=None, settings=None):
+    """Return True while the configurable delivery option is active (not dormant/expired)."""
+    return get_delivery_config(settings=settings, now_ny=now_ny)["available"]
+
+
+def get_delivery_fee(logistics_choice, settings=None):
+    """Return the configured flat delivery fee when the paid delivery option is selected."""
+    if not is_special_delivery(logistics_choice, settings=settings):
+        return 0.0
+    return get_delivery_config(settings=settings)["fee"]
 
 
 def apply_special_delivery_context(settings, now_ny=None):
-    """Attach temporary 12/23 delivery flags to template context only while within the active window."""
-    active = is_special_delivery_available(now_ny)
+    """Attach configurable delivery flags to template context only while active (dormant otherwise)."""
+    cfg = get_delivery_config(settings=settings, now_ny=now_ny)
+    active = is_special_delivery_available(now_ny=now_ny, settings=settings)
     settings['show_special_delivery'] = active
-    settings['special_delivery_option'] = SPECIAL_DELIVERY_OPTION if active else ''
-    settings['special_delivery_fee'] = SPECIAL_DELIVERY_FEE if active else 0.0
+    settings['special_delivery_option'] = cfg['option_label'] if active else ''
+    settings['special_delivery_fee'] = cfg['fee'] if active else 0.0
+    settings['special_delivery_note'] = cfg['note'] if active else ''
     return settings
 
 
@@ -802,7 +881,7 @@ def send_bakery_email(
     if delivery_amt > 0:
         receipt_rows += (
             '<tr>'
-            '<td style="padding:8px 0;border-bottom:1px solid #ece4d8;color:#5d4037;">12/23 Delivery Fee</td>'
+            '<td style="padding:8px 0;border-bottom:1px solid #ece4d8;color:#5d4037;">Delivery Fee</td>'
             f'<td style="padding:8px 0;border-bottom:1px solid #ece4d8;text-align:right;color:#5d4037;font-weight:bold;white-space:nowrap;">+${delivery_amt:.2f}</td>'
             '</tr>'
         )
@@ -948,7 +1027,7 @@ def send_vip_email(
     if delivery_amt > 0:
         receipt_rows += (
             '<tr>'
-            '<td style="padding:8px 0;border-bottom:1px solid #ece4d8;color:#5d4037;">12/23 Delivery Fee</td>'
+            '<td style="padding:8px 0;border-bottom:1px solid #ece4d8;color:#5d4037;">Delivery Fee</td>'
             f'<td style="padding:8px 0;border-bottom:1px solid #ece4d8;text-align:right;color:#5d4037;font-weight:bold;white-space:nowrap;">+${delivery_amt:.2f}</td>'
             '</tr>'
         )
@@ -975,7 +1054,7 @@ def send_vip_email(
         if addon_amt > 0:
             breakdown_parts.append(f"Holiday Add-on (${addon_amt:.2f}, full price &mdash; not included in subscription)")
         if delivery_amt > 0:
-            breakdown_parts.append(f"12/23 Delivery (${delivery_amt:.2f})")
+            breakdown_parts.append(f"Delivery (${delivery_amt:.2f})")
         breakdown_text = " + ".join(breakdown_parts)
         upgrade_notice = f"""
             <div style="background:#fff5f5;padding:18px;border:1px solid #feb2b2;border-left:4px solid #c53030;border-radius:4px;margin:20px 0;color:#9b2c2c;">
@@ -1094,11 +1173,12 @@ def submit():
         _, deadline_dt, _ = _parse_bake_dates(settings) if settings.get('Next Bake Date') else get_bake_settings()
         is_late = timestamp > deadline_dt
         logistics_choice = (request.form.get('logistics') or '').strip()
-        delivery_fee = get_delivery_fee(logistics_choice)
-        field_key = LOGISTICS_MAP.get(logistics_choice)
+        delivery_selected = is_special_delivery(logistics_choice, settings)
+        delivery_fee = get_delivery_fee(logistics_choice, settings)
+        field_key = 'delivery_address' if delivery_selected else LOGISTICS_MAP.get(logistics_choice)
         logistics_details = (request.form.get(field_key, 'N/A') if field_key else "N/A").strip()
-        if is_special_delivery(logistics_choice) and not logistics_details:
-            return "Please go back and enter your delivery address for 12/23 delivery.", 400
+        if delivery_selected and not logistics_details:
+            return "Please go back and enter your delivery address.", 400
         notes = (request.form.get('notes') or '').strip()
         is_subscribing = "Yes" if request.form.get('subscription') else "No"
 
@@ -1293,12 +1373,14 @@ def vip_submit():
         name, contact = request.form.get('name'), request.form.get('contact').strip().lower()
         base_summary = request.form.get('order_summary', '')
         logistics_choice = (request.form.get('logistics') or '').strip()
-        delivery_fee = get_delivery_fee(logistics_choice)
-        field_key = LOGISTICS_MAP.get(logistics_choice)
-        logistics_details = (request.form.get(field_key, 'N/A') if field_key else 'N/A').strip()
-        if is_special_delivery(logistics_choice) and not logistics_details:
-            return "Please go back and enter your delivery address for 12/23 delivery.", 400
         timestamp, sheet = datetime.now(ZoneInfo('America/New_York')), get_sheet()
+        settings = get_settings_dict(sheet)
+        delivery_selected = is_special_delivery(logistics_choice, settings)
+        delivery_fee = get_delivery_fee(logistics_choice, settings)
+        field_key = 'delivery_address' if delivery_selected else LOGISTICS_MAP.get(logistics_choice)
+        logistics_details = (request.form.get(field_key, 'N/A') if field_key else 'N/A').strip()
+        if delivery_selected and not logistics_details:
+            return "Please go back and enter your delivery address.", 400
         menu_items = sheet.worksheet("Menu").get_all_records()
         pricing = calculate_vip_order_pricing(base_summary, menu_items, delivery_fee=delivery_fee)
 
@@ -1325,10 +1407,10 @@ def vip_submit():
             pricing["payment_status"],
         ], value_input_option='USER_ENTERED')
 
-        # Record ONLY the subscription loaf (never one-off holiday add-ons or temporary 12/23 delivery) in Last Loaf tracker
+        # Record ONLY the subscription loaf (never one-off holiday add-ons or paid delivery) in Last Loaf tracker
         if pricing["has_subscription_loaf"] and pricing["subscription_summary"]:
             try:
-                standing_logistics = "" if is_special_delivery(logistics_choice) else logistics_choice
+                standing_logistics = "" if delivery_selected else logistics_choice
                 vip_auto_order.record_vip_last_order(sheet, contact, pricing["subscription_summary"], standing_logistics)
             except Exception as loe:
                 print(f"Last Loaf Tracker Error: {loe}")
