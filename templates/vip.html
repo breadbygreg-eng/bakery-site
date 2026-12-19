@@ -662,7 +662,7 @@
             if (deliveryFee > 0) parts.push('<strong>$' + deliveryFee.toFixed(2) + '</strong> delivery fee');
             notice.innerHTML =
                 '<strong>Additional Payment Due: $' + totalDue.toFixed(2) + '</strong><br>' +
-                parts.join(' + ') + '. Please Venmo <strong>$' + totalDue.toFixed(2) + '</strong> to <strong>@aiarabakery</strong> (or Zelle <strong>breadbygreg@gmail.com</strong>).';
+                parts.join(' + ') + '. Please Venmo <strong>$' + totalDue.toFixed(2) + '</strong> to <strong>@aiarabakery</strong> (or Zelle <strong>{{ zelle_email }}</strong>).';
             notice.style.display = 'block';
         }
 
@@ -705,7 +705,7 @@
                 }
             }
             const { totalDue } = computeExtraDue();
-            if (totalDue > 0 && !confirm("Additional payment of $" + totalDue.toFixed(2) + " is due via Venmo (@aiarabakery) or Zelle (breadbygreg@gmail.com). Continue?")) {
+            if (totalDue > 0 && !confirm("Additional payment of $" + totalDue.toFixed(2) + " is due via Venmo (@aiarabakery) or Zelle ({{ zelle_email }}). Continue?")) {
                 return false;
             }
             document.getElementById('orderSummary').value = summary.join(", ");

@@ -280,7 +280,7 @@
                 <div class="result-box" style="background:#f0fdf4; border-color:#bbf7d0; border-left-color:#166534; text-align:center;">
                     <strong style="color:#166534; font-size:1.05rem;">Complete Payment: ${{ purchase_result.total_due }}</strong>
                     <p class="meta" style="color:#15803d;">
-                        Send <strong>${{ purchase_result.total_due }}</strong> via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>breadbygreg@gmail.com</strong>), and put <strong>{{ purchase_result.memo_hint }}</strong> in the memo so it activates automatically.
+                        Send <strong>${{ purchase_result.total_due }}</strong> via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>{{ zelle_email }}</strong>), and put <strong>{{ purchase_result.memo_hint }}</strong> in the memo so it activates automatically.
                     </p>
                     <a href="https://venmo.com/aiarabakery" target="_blank" class="venmo-btn">Pay ${{ purchase_result.total_due }} @aiarabakery</a>
                 </div>

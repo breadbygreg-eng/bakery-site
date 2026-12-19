@@ -119,11 +119,11 @@
                     Delivery fee: <strong>${{ delivery_fee }}</strong>.
                 {% endif %}
             </p>
-            <p style="margin: 0;">Please send <strong>${{ total_due }}</strong> via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>breadbygreg@gmail.com</strong>).</p>
+            <p style="margin: 0;">Please send <strong>${{ total_due }}</strong> via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>{{ zelle_email }}</strong>).</p>
             <a href="https://venmo.com/aiarabakery" target="_blank" class="venmo-btn">Pay ${{ total_due }} @aiarabakery</a>
             {% else %}
             <h3>Multi-grain Upgrade Fee (${{ total_due }})</h3>
-            <p style="margin: 0;">Your weekly loaf is covered by your VIP subscription, with a <strong>${{ total_due }} upgrade fee</strong> for the Multi-grain selection. Please send ${{ total_due }} via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>breadbygreg@gmail.com</strong>).</p>
+            <p style="margin: 0;">Your weekly loaf is covered by your VIP subscription, with a <strong>${{ total_due }} upgrade fee</strong> for the Multi-grain selection. Please send ${{ total_due }} via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>{{ zelle_email }}</strong>).</p>
             <a href="https://venmo.com/aiarabakery" target="_blank" class="venmo-btn">Pay ${{ total_due }} @aiarabakery</a>
             {% endif %}
         </div>

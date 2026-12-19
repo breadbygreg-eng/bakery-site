@@ -28,6 +28,8 @@ BREVO_API_BASE = "https://api.brevo.com/v3"
 SENDER_NAME = "Aiara Bakery"
 SENDER_EMAIL = "greg@aiarabakery.com"
 OWNER_EMAIL = "greg@aiarabakery.com"
+ZELLE_EMAIL = "breadbygreg@gmail.com"
+CLUB_NAME = "VIP Bread Club"
 SITE_URL = "https://aiarabakery.com"
 VIP_URL = "https://aiarabakery.com/vip"
 VENMO_URL = "https://venmo.com/aiarabakery"
@@ -583,9 +585,9 @@ def render_vip_email_html(bake_dt, deadline_dt, menu_items, settings, is_monthly
         dues_block = f"""
             <div class="dues-notice">
                 <h3>{escape(month_name)} Monthly Dues</h3>
-                <p style="margin: 0;">To lock in your guaranteed weekly loaf for {escape(month_name)}, please submit your <strong>$30.00</strong> flat-rate monthly dues via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>{SENDER_EMAIL}</strong>).</p>
+                <p style="margin: 0;">To lock in your guaranteed weekly loaf for {escape(month_name)}, please submit your <strong>$30.00</strong> flat-rate monthly dues via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>{ZELLE_EMAIL}</strong>).</p>
                 <a href="{VENMO_URL}" class="venmo-btn">Pay $30 with Venmo</a>
-                <p style="font-size: 0.88rem; margin: 14px 0 0 0; color: #5d4037;">Already sent your {escape(month_name)} dues? Thank you&mdash;just lock in your loaf below! No Venmo? Zelle works great at <strong>{SENDER_EMAIL}</strong>, or reply to pause this month.</p>
+                <p style="font-size: 0.88rem; margin: 14px 0 0 0; color: #5d4037;">Already sent your {escape(month_name)} dues? Thank you&mdash;just lock in your loaf below! No Venmo? Zelle works great at <strong>{ZELLE_EMAIL}</strong>, or reply to pause this month.</p>
             </div>
         """
         value_block = """
@@ -833,7 +835,7 @@ def render_regular_email_html(bake_dt, deadline_dt, menu_items, settings, emphas
 
             {sub_box_bottom}
 
-            <p style="font-size: 0.9rem;"><strong>Payment:</strong> Please submit Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>{SENDER_EMAIL}</strong>) at the time of order. For cash payments, reply to this email.</p>
+            <p style="font-size: 0.9rem;"><strong>Payment:</strong> Please submit Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>{ZELLE_EMAIL}</strong>) at the time of order. For cash payments, reply to this email.</p>
 
             <p style="margin-top: 22px; margin-bottom: 0;">Warmly,</p>
             <p style="margin-top: 5px;"><strong>Greg</strong><br>Aiara Bakery</p>

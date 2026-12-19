@@ -838,11 +838,24 @@ function _appendPaymentLog_(logSheet, payment, match) {
   ]);
 }
 
+function _getPaymentCronSecret_() {
+  try {
+    if (typeof PropertiesService !== 'undefined') {
+      const prop = PropertiesService.getScriptProperties().getProperty('CRON_SECRET');
+      if (prop && String(prop).trim()) return String(prop).trim();
+    }
+  } catch (e) {
+    // Fall back to PAYMENT_CRON_SECRET constant
+  }
+  return PAYMENT_CRON_SECRET;
+}
+
 function _triggerBrevoListSync_() {
   try {
     const options = { method: 'post', muteHttpExceptions: true, headers: {} };
-    if (PAYMENT_CRON_SECRET) {
-      options.headers['Authorization'] = 'Bearer ' + PAYMENT_CRON_SECRET;
+    const secret = _getPaymentCronSecret_();
+    if (secret) {
+      options.headers['Authorization'] = 'Bearer ' + secret;
     }
     UrlFetchApp.fetch(PAYMENT_SYNC_BASE_URL + '/tasks/sync-lists', options);
   } catch (e) {

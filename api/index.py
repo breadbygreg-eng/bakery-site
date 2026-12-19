@@ -9,6 +9,7 @@ import sys
 import json
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from flask import Flask, render_template, request, redirect, url_for, jsonify, send_from_directory
@@ -22,6 +23,37 @@ import vip_auto_order
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static')
 app = Flask(__name__, template_folder='../templates', static_folder=STATIC_DIR, static_url_path='/static')
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 86400
+
+# --- SHARED BRAND & PAYMENT CONSTANTS ---
+ZELLE_EMAIL = weekly_automation.ZELLE_EMAIL
+SUPPORT_EMAIL = weekly_automation.OWNER_EMAIL
+CLUB_NAME = weekly_automation.CLUB_NAME
+VENMO_HANDLE = "@aiarabakery"
+VENMO_URL = weekly_automation.VENMO_URL
+
+
+@app.context_processor
+def inject_brand_constants():
+    return {
+        "zelle_email": ZELLE_EMAIL,
+        "support_email": SUPPORT_EMAIL,
+        "club_name": CLUB_NAME,
+        "venmo_handle": VENMO_HANDLE,
+        "venmo_url": VENMO_URL,
+    }
+
+
+def _render_error(title, message, status_code=400, back_url="/", back_label="Back to Aiara Bakery"):
+    return (
+        render_template(
+            "error.html",
+            title=title,
+            message=message,
+            back_url=back_url,
+            back_label=back_label,
+        ),
+        status_code,
+    )
 
 # --- CONFIGURABLE DELIVERY OPTION (Settings-driven; dormant automatically after Delivery Expires) ---
 SPECIAL_DELIVERY_OPTION = "Delivery - Wednesday 12/23 (+$5)"
@@ -858,14 +890,21 @@ def build_pickup_details_html(logistics="", logistics_details="", notes=""):
         + '</div>'
     )
 
-def call_brevo_api(subject, recipient, html_content):
-    """Refactored utility to handle Brevo API calls with backup BCC"""
+def call_brevo_api(subject, recipient, html_content, timeout=8):
+    """Send a transactional email via Brevo v3 SMTP API with backup BCC and strict timeout."""
+    api_key = (os.environ.get('BREVO_API_KEY') or '').strip()
+    recipient_clean = (recipient or '').strip()
+    if not api_key:
+        print("Brevo Error: BREVO_API_KEY is not configured")
+        return None
+    if not recipient_clean:
+        print("Brevo Error: recipient email is empty")
+        return None
     try:
         url = "https://api.brevo.com/v3/smtp/email"
-        backup_bcc = (os.environ.get('BACKUP_BCC_EMAIL', 'greg@aiarabakery.com') or 'greg@aiarabakery.com').strip()
-        recipient_clean = (recipient or '').strip()
+        backup_bcc = (os.environ.get('BACKUP_BCC_EMAIL', SUPPORT_EMAIL) or SUPPORT_EMAIL).strip()
         data = {
-            "sender": {"name": "Aiara Bakery", "email": "greg@aiarabakery.com"},
+            "sender": {"name": "Aiara Bakery", "email": SUPPORT_EMAIL},
             "to": [{"email": recipient_clean}],
             "subject": subject,
             "htmlContent": html_content
@@ -873,12 +912,21 @@ def call_brevo_api(subject, recipient, html_content):
         if backup_bcc and recipient_clean.lower() != backup_bcc.lower():
             data["bcc"] = [{"email": backup_bcc}]
         req = urllib.request.Request(url, data=json.dumps(data).encode('utf-8'), method='POST')
-        req.add_header('api-key', os.environ.get('BREVO_API_KEY'))
+        req.add_header('api-key', api_key)
+        req.add_header('accept', 'application/json')
         req.add_header('Content-Type', 'application/json')
-        with urllib.request.urlopen(req) as response:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             return response.status
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode('utf-8', errors='replace')[:500]
+        except Exception:
+            pass
+        print(f"Brevo HTTP Error ({e.code}) for {recipient_clean}: {err_body}")
+        return None
     except Exception as e:
-        print(f"Brevo Error: {e}")
+        print(f"Brevo Error for {recipient_clean}: {e}")
         return None
 
 def send_bakery_email(
@@ -914,9 +962,9 @@ def send_bakery_email(
         )
     pickup_details_html = build_pickup_details_html(logistics, logistics_details, notes)
     safe_name = html.escape(name.strip()) if name else ""
-    safe_recipient = html.escape((recipient or "").strip())
+    encoded_recipient = urllib.parse.quote((recipient or "").strip(), safe="")
     safe_serial = html.escape((gc_serial or "").strip())
-    unsubscribe_url = f"https://aiarabakery.com/unsubscribe?email={safe_recipient}"
+    unsubscribe_url = f"https://aiarabakery.com/unsubscribe?email={encoded_recipient}"
 
     if is_late:
         subject = "🍞 Pre-Order Received (Next Week's Bake)"
@@ -974,8 +1022,8 @@ def send_bakery_email(
             <div style="background:#f9f9f9;padding:20px;border-left:4px solid #008CFF;margin:25px 0;">
                 <h3 style="margin-top:0;">Payment Instructions</h3>
                 <p>{"Remaining Balance Due" if gc_applied_amt > 0 else "Total Due"}: <strong>${formatted_due}</strong>. Venmo to <strong>@aiarabakery</strong>.</p>
-                <a href="https://venmo.com/aiarabakery" style="display:inline-block;background:#008CFF;color:white;padding:12px 25px;text-decoration:none;border-radius:4px;font-weight:bold;">Pay ${formatted_due} with Venmo</a>
-                <p style="margin-top:15px;font-size:0.85em;">No Venmo? Zelle: <strong>breadbygreg@gmail.com</strong></p>
+                <a href="{VENMO_URL}" style="display:inline-block;background:#008CFF;color:white;padding:12px 25px;text-decoration:none;border-radius:4px;font-weight:bold;">Pay ${formatted_due} with Venmo</a>
+                <p style="margin-top:15px;font-size:0.85em;">No Venmo? Zelle: <strong>{ZELLE_EMAIL}</strong></p>
             </div>
         """
 
@@ -1015,7 +1063,7 @@ def send_subscription_email(subject, recipient, name=None):
     html_content = f"""
         <html><body style="font-family:'Lato',sans-serif;line-height:1.6;color:#333;">
         <div style="max-width:600px;margin:0 auto;padding:20px;border:1px solid #eee;border-radius:8px;">
-            <h2 style="color:#d4a373;">Welcome to the VIP Carb Club{"" if not safe_name else ", " + safe_name}! 🍞</h2>
+            <h2 style="color:#d4a373;">Welcome to the {CLUB_NAME}{"" if not safe_name else ", " + safe_name}! 🍞</h2>
             <div style="background:#fdfaf5;padding:20px;border-left:4px solid #d4a373;margin:25px 0;">
                 <h3 style="margin-top:0;color:#5d4037;">How the Billing Works</h3>
                 <p>Subscriptions are $30/month. <strong>I'll send your first payment request email on the first of the month.</strong></p>
@@ -1092,8 +1140,8 @@ def send_vip_email(
             <div style="background:#fff5f5;padding:18px;border:1px solid #feb2b2;border-left:4px solid #c53030;border-radius:4px;margin:20px 0;color:#9b2c2c;">
                 <p style="margin:0 0 8px 0;"><strong>Payment Due Now: ${formatted_due}</strong></p>
                 <p style="margin:0 0 10px 0;font-size:0.92em;">{breakdown_text}.</p>
-                <p style="margin:0 0 12px 0;font-size:0.92em;">Please send <strong>${formatted_due}</strong> via Venmo to <strong>@aiarabakery</strong> (or Zelle to <strong>breadbygreg@gmail.com</strong>).</p>
-                <a href="https://venmo.com/aiarabakery" style="display:inline-block;background:#008CFF;color:#ffffff;padding:10px 20px;text-decoration:none;border-radius:4px;font-weight:bold;font-size:0.92em;">Pay ${formatted_due} with Venmo</a>
+                <p style="margin:0 0 12px 0;font-size:0.92em;">Please send <strong>${formatted_due}</strong> via Venmo to <strong>{VENMO_HANDLE}</strong> (or Zelle to <strong>{ZELLE_EMAIL}</strong>).</p>
+                <a href="{VENMO_URL}" style="display:inline-block;background:#008CFF;color:#ffffff;padding:10px 20px;text-decoration:none;border-radius:4px;font-weight:bold;font-size:0.92em;">Pay ${formatted_due} with Venmo</a>
             </div>
         """
     else:
@@ -1102,7 +1150,7 @@ def send_vip_email(
         upgrade_notice = f"""
             <div style="background:#fff5f5;padding:15px;border:1px solid #feb2b2;border-left:4px solid #c53030;border-radius:4px;margin:20px 0;color:#9b2c2c;">
                 <p style="margin:0 0 8px 0;"><strong>Multi-grain Upgrade Fee (${formatted_due}):</strong> Your VIP subscription covers your weekly loaf, with a <strong>${formatted_due} upgrade fee</strong> for the Multi-grain selection.</p>
-                <p style="margin:0;font-size:0.9em;">Please send ${formatted_due} via Venmo to <strong>@aiarabakery</strong> (or Zelle to <strong>breadbygreg@gmail.com</strong>).</p>
+                <p style="margin:0;font-size:0.9em;">Please send ${formatted_due} via Venmo to <strong>{VENMO_HANDLE}</strong> (or Zelle to <strong>{ZELLE_EMAIL}</strong>).</p>
             </div>
         """
 
@@ -1139,16 +1187,17 @@ def send_vip_email(
     call_brevo_api(subject, recipient, html_content)
 
 def send_monthly_billing_email(recipient, name):
+    safe_name = html.escape((name or "VIP").strip())
     html_content = f"""
         <html><body style="font-family:'Lato',sans-serif;line-height:1.6;color:#333;">
         <div style="max-width:600px;margin:0 auto;padding:20px;border:1px solid #eee;border-radius:8px;">
-            <h2 style="color:#5d4037;">It's Bread Month, {name}! 🍞</h2>
+            <h2 style="color:#5d4037;">It's Bread Month, {safe_name}! 🍞</h2>
             <p>It is the 1st of the month. Time to secure your spot for upcoming bakes.</p>
             <div style="background:#fdfaf5;padding:25px;border:1px solid #d4a373;text-align:center;margin:25px 0;">
                 <h3 style="margin-top:0;">Monthly Dues: $30.00</h3>
-                <a href="https://venmo.com/aiarabakery" style="display:inline-block;background:#008CFF;color:white;padding:12px 25px;text-decoration:none;border-radius:4px;font-weight:bold;">Pay with Venmo</a>
+                <a href="{VENMO_URL}" style="display:inline-block;background:#008CFF;color:white;padding:12px 25px;text-decoration:none;border-radius:4px;font-weight:bold;">Pay with Venmo</a>
             </div>
-            <p style="font-size:0.9em;color:#666;">Reply to pause or pay via Zelle.</p>
+            <p style="font-size:0.9em;color:#666;">Reply to pause or pay via Zelle (<strong>{ZELLE_EMAIL}</strong>).</p>
         </div></body></html>
     """
     call_brevo_api("🍞 Action Required: Your Monthly VIP Bread Subscription", recipient, html_content)
@@ -1173,7 +1222,13 @@ def home():
                              ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
             if settings.get(set_key): settings[key] = [w.strip() for w in settings[set_key].split(',')]
         return render_template('index.html', items=visible_items, details=settings)
-    except Exception as e: return f"Connection Error: {e}"
+    except Exception as e:
+        print(f"Home Page Error: {e}")
+        return _render_error(
+            "Temporarily Unavailable",
+            "We're having a quick connection hiccup loading this week's menu. Please refresh in a moment or email greg@aiarabakery.com.",
+            status_code=500,
+        )
 
 def ensure_bread_subscription_row(sheet, name, email, default_status="Pending"):
     """Append a new mid-month VIP subscriber to the bottom of Bread Subscriptions as Pending without shifting existing rows."""
@@ -1196,21 +1251,56 @@ def ensure_bread_subscription_row(sheet, name, email, default_status="Pending"):
 def submit():
     try:
         if request.form.get('website_url'): return redirect(url_for('home'))
-        name, contact = request.form.get('name'), request.form.get('contact').strip().lower()
-        order_summary = request.form.get('order_summary', '')
+        name = (request.form.get('name') or '').strip()
+        contact = (request.form.get('contact') or '').strip().lower()
+        order_summary = (request.form.get('order_summary') or '').strip()
+        logistics_choice = (request.form.get('logistics') or '').strip()
+        if not name or not weekly_automation.EMAIL_RE.match(contact):
+            return _render_error(
+                "Missing Contact Details",
+                "Please go back and enter your name and a valid email address.",
+                status_code=400,
+                back_url="/",
+            )
+        if not order_summary:
+            return _render_error(
+                "No Items Selected",
+                "Please go back and select at least one bread or treat before submitting your order.",
+                status_code=400,
+                back_url="/",
+            )
+        if not logistics_choice:
+            return _render_error(
+                "Pickup or Delivery Option Required",
+                "Please go back and choose a pickup or delivery option.",
+                status_code=400,
+                back_url="/",
+            )
+
         submitted_total = format_currency(request.form.get('order_total', '0.00'))
         timestamp = datetime.now(ZoneInfo('America/New_York'))
         sheet = get_sheet()
         settings = get_settings_dict(sheet)
+        if str(settings.get('Store Status', '')).strip().lower() == 'closed':
+            return _render_error(
+                "Ordering Is Currently Closed",
+                "The oven is resting and ordering is closed for this bake. Join our weekly menu list on the home page to hear when the next bake opens.",
+                status_code=400,
+                back_url="/",
+            )
         _, deadline_dt, _ = _parse_bake_dates(settings) if settings.get('Next Bake Date') else get_bake_settings()
         is_late = timestamp > deadline_dt
-        logistics_choice = (request.form.get('logistics') or '').strip()
         delivery_selected = is_special_delivery(logistics_choice, settings)
         delivery_fee = get_delivery_fee(logistics_choice, settings)
         field_key = 'delivery_address' if delivery_selected else LOGISTICS_MAP.get(logistics_choice)
         logistics_details = (request.form.get(field_key, 'N/A') if field_key else "N/A").strip()
         if delivery_selected and not logistics_details:
-            return "Please go back and enter your delivery address.", 400
+            return _render_error(
+                "Delivery Address Required",
+                "Please go back and enter your delivery address.",
+                status_code=400,
+                back_url="/",
+            )
         notes = (request.form.get('notes') or '').strip()
         is_subscribing = "Yes" if request.form.get('subscription') else "No"
 
@@ -1314,13 +1404,27 @@ def submit():
         elif gc_result["error"]:
             redirect_params['gc_error'] = gc_result['error']
         return redirect(url_for('success', **redirect_params))
-    except Exception as e: return f"Error: {e}"
+    except Exception as e:
+        print(f"Order Submit Error: {e}")
+        return _render_error(
+            "Unable to Submit Order",
+            "Something went wrong while recording your order. Please try again in a moment or email greg@aiarabakery.com.",
+            status_code=500,
+            back_url="/",
+        )
 
 @app.route('/subscribe', methods=['POST'])
 def subscribe():
     try:
         if request.form.get('website_url'): return redirect(url_for('home'))
-        email = request.form.get('email').strip().lower()
+        email = (request.form.get('email') or '').strip().lower()
+        if not weekly_automation.EMAIL_RE.match(email):
+            return _render_error(
+                "Invalid Email Address",
+                "Please go back and enter a valid email address to join our weekly menu list.",
+                status_code=400,
+                back_url="/",
+            )
         sheet = get_sheet()
         sub_sheet = sheet.worksheet("Subscribers")
         existing_subs = {str(v).strip().lower() for v in sub_sheet.col_values(2) if v}
@@ -1335,7 +1439,14 @@ def subscribe():
         except Exception as be:
             print(f"Brevo Sync Error: {be}")
         return render_template('subscribe_success.html', email=email)
-    except: return redirect(url_for('home'))
+    except Exception as e:
+        print(f"Subscribe Error: {e}")
+        return _render_error(
+            "Subscription Error",
+            "We couldn't add your email right now. Please try again in a moment or email greg@aiarabakery.com.",
+            status_code=500,
+            back_url="/",
+        )
 
 @app.route('/unsubscribe', methods=['GET', 'POST'])
 def unsubscribe():
@@ -1378,7 +1489,13 @@ def early_access():
                              ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
             if settings.get(set_key): settings[key] = [w.strip() for w in settings[set_key].split(',')]
         return render_template('index.html', items=visible_items, details=settings)
-    except Exception as e: return f"Error: {e}"
+    except Exception as e:
+        print(f"Early Access Error: {e}")
+        return _render_error(
+            "Temporarily Unavailable",
+            "We're having a quick connection hiccup loading the early-access menu. Please refresh in a moment or email greg@aiarabakery.com.",
+            status_code=500,
+        )
 
 @app.route('/vip')
 def vip():
@@ -1396,15 +1513,49 @@ def vip():
                              ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
             if settings.get(set_key): settings[key] = [w.strip() for w in settings[set_key].split(',')]
         return render_template('vip.html', items=items, addon_items=addon_items, details=settings)
-    except Exception as e: return f"VIP Error: {e}"
+    except Exception as e:
+        print(f"VIP Page Error: {e}")
+        return _render_error(
+            "VIP Portal Temporarily Unavailable",
+            "We're having a quick connection hiccup loading the VIP portal. Please refresh in a moment or email greg@aiarabakery.com.",
+            status_code=500,
+            back_url="/vip",
+            back_label="Back to VIP Portal",
+        )
 
 @app.route('/vip-submit', methods=['POST'])
 def vip_submit():
     try:
         if request.form.get('website_url'): return redirect(url_for('home'))
-        name, contact = request.form.get('name'), request.form.get('contact').strip().lower()
-        base_summary = request.form.get('order_summary', '')
+        name = (request.form.get('name') or '').strip()
+        contact = (request.form.get('contact') or '').strip().lower()
+        base_summary = (request.form.get('order_summary') or '').strip()
         logistics_choice = (request.form.get('logistics') or '').strip()
+        if not name or not weekly_automation.EMAIL_RE.match(contact):
+            return _render_error(
+                "Missing Contact Details",
+                "Please go back and enter your name and the email address associated with your VIP subscription.",
+                status_code=400,
+                back_url="/vip",
+                back_label="Back to VIP Portal",
+            )
+        if not base_summary:
+            return _render_error(
+                "No Items Selected",
+                "Please go back and select at least one loaf or add-on before submitting.",
+                status_code=400,
+                back_url="/vip",
+                back_label="Back to VIP Portal",
+            )
+        if not logistics_choice:
+            return _render_error(
+                "Pickup or Delivery Option Required",
+                "Please go back and choose a pickup or delivery option.",
+                status_code=400,
+                back_url="/vip",
+                back_label="Back to VIP Portal",
+            )
+
         timestamp, sheet = datetime.now(ZoneInfo('America/New_York')), get_sheet()
         settings = get_settings_dict(sheet)
         delivery_selected = is_special_delivery(logistics_choice, settings)
@@ -1412,19 +1563,29 @@ def vip_submit():
         field_key = 'delivery_address' if delivery_selected else LOGISTICS_MAP.get(logistics_choice)
         logistics_details = (request.form.get(field_key, 'N/A') if field_key else 'N/A').strip()
         if delivery_selected and not logistics_details:
-            return "Please go back and enter your delivery address.", 400
+            return _render_error(
+                "Delivery Address Required",
+                "Please go back and enter your delivery address.",
+                status_code=400,
+                back_url="/vip",
+                back_label="Back to VIP Portal",
+            )
         menu_items = sheet.worksheet("Menu").get_all_records()
         pricing = calculate_vip_order_pricing(base_summary, menu_items, delivery_fee=delivery_fee)
 
-        loaf_size = "[SIZE UNKNOWN]"
+        loaf_size = ""
         try:
             for row in sheet.worksheet("Bread Subscriptions").get_all_records():
                 if str(row.get('Email', '')).strip().lower() == contact:
-                    loaf_size = row.get('Size', loaf_size)
+                    loaf_size = str(row.get('Size') or '').strip()
                     break
-        except: pass
+        except Exception as se:
+            print(f"VIP Size Lookup Error: {se}")
 
-        order_summary = f"{base_summary} ({loaf_size})" if pricing["has_subscription_loaf"] else base_summary
+        if pricing["has_subscription_loaf"] and loaf_size and f"({loaf_size})" not in base_summary:
+            order_summary = f"{base_summary} ({loaf_size})"
+        else:
+            order_summary = base_summary
         notes = (request.form.get('notes') or '').strip()
         sheet.worksheet("Orders").append_row([
             timestamp.strftime("%m/%d/%Y %H:%M:%S"),
@@ -1476,7 +1637,15 @@ def vip_submit():
             total_due=f"{pricing['total_due']:.2f}",
             has_sub="1" if pricing["has_subscription_loaf"] else "0",
         ))
-    except Exception as e: return f"Error: {e}"
+    except Exception as e:
+        print(f"VIP Submit Error: {e}")
+        return _render_error(
+            "Unable to Lock In VIP Order",
+            "Something went wrong while recording your VIP order. Please try again in a moment or email greg@aiarabakery.com.",
+            status_code=500,
+            back_url="/vip",
+            back_label="Back to VIP Portal",
+        )
 
 @app.route('/tasks/monthly-billing-blast', methods=['GET', 'POST'])
 def monthly_billing_blast():
@@ -1510,12 +1679,15 @@ def monthly_billing_blast():
         return jsonify({"error": str(e)}), 500
 
 def _is_authorized_task():
-    secret = os.environ.get('CRON_SECRET', '').strip()
+    secret = (os.environ.get('CRON_SECRET') or '').strip()
     if not secret:
-        return True
+        return False
     auth_header = request.headers.get('Authorization', '')
     token_param = request.args.get('token', '')
-    return auth_header == f'Bearer {secret}' or token_param == secret
+    return (
+        hmac.compare_digest(auth_header, f'Bearer {secret}')
+        or hmac.compare_digest(token_param, secret)
+    )
 
 @app.route('/tasks/weekly-check', methods=['GET', 'POST'])
 def weekly_check():
@@ -1701,8 +1873,8 @@ def send_gift_card_purchase_email(
             </div>
             <div style="background:#f9f9f9;padding:20px;border-left:4px solid #008CFF;margin:25px 0;">
                 <h3 style="margin-top:0;">Complete Payment to Activate</h3>
-                <p style="margin:0 0 10px 0;">Please send <strong>${total_due:.2f}</strong> via Venmo (<strong>@aiarabakery</strong>) or Zelle (<strong>breadbygreg@gmail.com</strong>), and include <strong>{html.escape(memo_hint)}</strong> in the payment note so your certificate activates automatically.</p>
-                <a href="https://venmo.com/aiarabakery" style="display:inline-block;background:#008CFF;color:white;padding:12px 25px;text-decoration:none;border-radius:4px;font-weight:bold;">Pay ${total_due:.2f} with Venmo</a>
+                <p style="margin:0 0 10px 0;">Please send <strong>${total_due:.2f}</strong> via Venmo (<strong>{VENMO_HANDLE}</strong>) or Zelle (<strong>{ZELLE_EMAIL}</strong>), and include <strong>{html.escape(memo_hint)}</strong> in the payment note so your certificate activates automatically.</p>
+                <a href="{VENMO_URL}" style="display:inline-block;background:#008CFF;color:white;padding:12px 25px;text-decoration:none;border-radius:4px;font-weight:bold;">Pay ${total_due:.2f} with Venmo</a>
             </div>
             <p style="font-size:0.9em;color:#666;">Recipients don&rsquo;t need to be registered ahead of time&mdash;when they enter the code on their first bread order, the card automatically registers to them and tracks any remaining balance.</p>
             <p>Warmly,<br><strong>Greg</strong><br>Aiara Bakery</p>

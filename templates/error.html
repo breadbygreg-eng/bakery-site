@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }} | Aiara Bakery</title>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:ital,wght@0,400;0,700;1,700&family=Lato:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --primary-brown: #5d4037;
+            --accent-gold: #d4a373;
+            --cream-bg: #fdfaf5;
+            --ink-body: #3b312b;
+            --ink-muted: #7a7068;
+        }
+        body {
+            margin: 0;
+            padding: 20px;
+            font-family: 'Lato', sans-serif;
+            background-color: var(--primary-brown);
+            color: var(--ink-body);
+            min-height: 100vh;
+            box-sizing: border-box;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .card {
+            background: var(--cream-bg);
+            max-width: 480px;
+            width: 100%;
+            padding: 36px 30px;
+            border-radius: 4px;
+            border-top: 5px solid var(--accent-gold);
+            box-shadow: 0 14px 40px rgba(0, 0, 0, 0.3);
+            text-align: center;
+        }
+        .brand {
+            font-family: 'Roboto Slab', serif;
+            font-style: italic;
+            font-size: 1.4rem;
+            color: var(--accent-gold);
+            margin: 0 0 12px 0;
+        }
+        h1 {
+            font-family: 'Roboto Slab', serif;
+            color: var(--primary-brown);
+            font-size: 1.65rem;
+            margin: 0 0 12px 0;
+        }
+        p {
+            font-size: 0.98rem;
+            line-height: 1.55;
+            color: var(--ink-body);
+            margin: 0 0 24px 0;
+        }
+        .btn {
+            display: inline-block;
+            width: 100%;
+            padding: 15px 18px;
+            background: var(--primary-brown);
+            color: #ffffff;
+            text-decoration: none;
+            font-family: 'Roboto Slab', serif;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            border-radius: 3px;
+            box-sizing: border-box;
+        }
+        .btn:hover {
+            filter: brightness(1.08);
+        }
+        .support {
+            margin-top: 18px;
+            margin-bottom: 0;
+            font-size: 0.85rem;
+            color: var(--ink-muted);
+        }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <div class="brand">Aiara Bakery</div>
+        <h1>{{ title }}</h1>
+        <p>{{ message }}</p>
+        <a href="{{ back_url }}" class="btn">{{ back_label }}</a>
+        <p class="support">Questions? Email <strong>{{ support_email }}</strong></p>
+    </div>
+</body>
+</html>

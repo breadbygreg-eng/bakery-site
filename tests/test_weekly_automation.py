@@ -414,10 +414,14 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
         # Pending mid-month signup ONLY gets Regular List 2 (excluded from List 3 & List 4 monthly dues)
         self.assertEqual(by_em["tarinaszem@gmail.com"], [2])
 
-        # Verify monthly-billing-blast also excludes Pending rows
+        # Verify monthly-billing-blast also excludes Pending rows (and requires CRON_SECRET)
         fake_sheet = FakeSheet({"Bread Subscriptions": FakeWorksheet(sheet_vips)})
-        with patch.object(self.app_mod, "get_sheet", return_value=fake_sheet):
-            resp = self.client.post("/tasks/monthly-billing-blast?dry_run=1")
+        with patch.dict(os.environ, {"CRON_SECRET": "test-cron-secret"}), \
+             patch.object(self.app_mod, "get_sheet", return_value=fake_sheet):
+            resp = self.client.post(
+                "/tasks/monthly-billing-blast?dry_run=1",
+                headers={"Authorization": "Bearer test-cron-secret"},
+            )
         self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
         self.assertNotIn("tarinaszem@gmail.com", data["reminded"])

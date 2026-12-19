@@ -35,7 +35,19 @@
  */
 
 const BAKERY_BASE_URL = 'https://aiarabakery.com';
-const BAKERY_CRON_SECRET = ''; // Optional: match CRON_SECRET env var in Vercel if set
+const BAKERY_CRON_SECRET = ''; // Optional fallback; recommended: set CRON_SECRET in Project Settings -> Script Properties
+
+function _getBakeryCronSecret_() {
+  try {
+    if (typeof PropertiesService !== 'undefined') {
+      const prop = PropertiesService.getScriptProperties().getProperty('CRON_SECRET');
+      if (prop && String(prop).trim()) return String(prop).trim();
+    }
+  } catch (e) {
+    // Fall back to constant below if Script Properties are unavailable
+  }
+  return BAKERY_CRON_SECRET;
+}
 
 function _callBakeryTask_(path) {
   const options = {
@@ -43,8 +55,9 @@ function _callBakeryTask_(path) {
     muteHttpExceptions: true,
     headers: {},
   };
-  if (BAKERY_CRON_SECRET) {
-    options.headers['Authorization'] = 'Bearer ' + BAKERY_CRON_SECRET;
+  const secret = _getBakeryCronSecret_();
+  if (secret) {
+    options.headers['Authorization'] = 'Bearer ' + secret;
   }
   const resp = UrlFetchApp.fetch(BAKERY_BASE_URL + path, options);
   return {
