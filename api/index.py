@@ -91,6 +91,15 @@ def inject_brand_constants():
     }
 
 
+@app.before_request
+def redirect_case_insensitive_vip():
+    normalized = request.path.rstrip('/').lower()
+    if normalized == '/vip' and request.path != '/vip':
+        qs = request.query_string.decode('utf-8')
+        target = f"/vip?{qs}" if qs else "/vip"
+        return redirect(target, code=301)
+
+
 def _render_error(title, message, status_code=400, back_url="/", back_label="Back to Aiara Bakery"):
     return (
         render_template(

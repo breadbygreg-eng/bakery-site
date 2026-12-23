@@ -274,6 +274,7 @@ test('end-to-end watcher updates Orders, VIP dues + $4 upgrades, aliases, review
   const aliasSheet = new FakeSheet('Payment Aliases', [
     ['Payer Name', 'Customer Email'],
     ['M Bromley', 'marc@example.com'],
+    ['Jenni Chaves', 'jchaves@washingtonwaldorf.org'],
   ]);
 
   const messages = [
@@ -502,7 +503,11 @@ test('matches Andrew Sample alias for Drew Sample VIP extra loaf ($12.00)', () =
     },
   ];
 
-  const ss = new FakeSpreadsheet([ordersSheet, vipSheet]);
+  const aliasSheet = new FakeSheet('Payment Aliases', [
+    ['Payer Name', 'Customer Email'],
+    ['Andrew Sample', 'dsample@washingtonwaldorf.org'],
+  ]);
+  const ss = new FakeSpreadsheet([ordersSheet, vipSheet, aliasSheet]);
   const env = loadWatcherSandbox({ messages, spreadsheet: ss });
   const res = env.api.watchPaymentEmails();
 
@@ -663,7 +668,11 @@ test('payment_watcher matches regular ($16) and VIP ($5 / $9) 12/23 delivery ord
     },
   ];
 
-  const ss = new FakeSpreadsheet([ordersSheet, vipSheet]);
+  const aliasSheet = new FakeSheet('Payment Aliases', [
+    ['Payer Name', 'Customer Email'],
+    ['Andrew Sample', 'dsample@washingtonwaldorf.org'],
+  ]);
+  const ss = new FakeSpreadsheet([ordersSheet, vipSheet, aliasSheet]);
   const env = loadWatcherSandbox({ messages, spreadsheet: ss });
   const res = env.api.watchPaymentEmails();
 
@@ -672,5 +681,33 @@ test('payment_watcher matches regular ($16) and VIP ($5 / $9) 12/23 delivery ord
   assert.equal(ordersSheet.rows[2][9], 'Paid');
   assert.equal(ordersSheet.rows[3][9], 'Paid');
 });
+
+test('Phase 5: GiftCards.gs looks up Next Bake Date by name (not B5) and payment_watcher has no hardcoded customer emails', () => {
+  const gcSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'gift_cards.gs'), 'utf8');
+  assert.doesNotMatch(gcSource, /getRange\(\s*['"]B5['"]\s*\)/);
+  const sandbox = { module: { exports: {} }, exports: {} };
+  vm.runInNewContext(gcSource, sandbox, { filename: 'gift_cards.gs' });
+  const gc = sandbox.module.exports;
+
+  // Put Next Bake Date on row 8 (not B5) to verify name-based lookup
+  const settingsSheet = new FakeSheet('Settings', [
+    ['Setting Name', 'Value'],
+    ['Store Status', 'Open'],
+    ['Clarksburg Pickup Window', 'Sat 10AM'],
+    ['WWS Pickup Window', 'Fri 4PM'],
+    ['Something Else', 'Not a date'],
+    ['DC Pickup Window', 'Sat 9AM'],
+    ['8001 Woodmont Delivery', 'Fri 2PM'],
+    ['Next Bake Date', '01/15/2027'],
+  ]);
+  assert.equal(gc._getSettingValue_(settingsSheet, 'Next Bake Date'), '01/15/2027');
+  assert.equal(gc._getSettingValue_(settingsSheet, 'next bake date'), '01/15/2027');
+  assert.equal(gc._getSettingValue_(settingsSheet, 'Missing Setting'), '');
+
+  // Verify payment_watcher.gs has no hardcoded customer emails in DEFAULT_PAYMENT_ALIASES
+  const pwSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'payment_watcher.gs'), 'utf8');
+  assert.match(pwSource, /const DEFAULT_PAYMENT_ALIASES\s*=\s*\{\s*\};/);
+});
+
 
 

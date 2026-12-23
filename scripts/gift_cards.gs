@@ -261,7 +261,7 @@ function redeemGiftCardOnSelectedOrder() {
     const applied = Math.round(Math.min(amountOwed, card.remainingBalance) * 100) / 100;
     const remainder = Math.round((amountOwed - applied) * 100) / 100;
     const balanceAfter = Math.round((card.remainingBalance - applied) * 100) / 100;
-    const bakeDate = settingsSheet ? settingsSheet.getRange('B5').getDisplayValue() : '';
+    const bakeDate = _getSettingValue_(settingsSheet, 'Next Bake Date');
     const tsLabel = ord[0] instanceof Date
       ? Utilities.formatDate(ord[0], 'America/New_York', 'MM/dd/yyyy HH:mm:ss')
       : String(ord[0] || '');
@@ -427,6 +427,23 @@ function voidGiftCardDialog() {
   ui.alert('Certificate Voided', card.serialId + ' is now marked Void.', ui.ButtonSet.OK);
 }
 
+/**
+ * Look up a setting value on the Settings tab by Setting Name (Col A) instead of a hardcoded cell row.
+ */
+function _getSettingValue_(settingsSheet, settingName) {
+  if (!settingsSheet || !settingName) return '';
+  const target = String(settingName).trim().toLowerCase();
+  const range = settingsSheet.getDataRange();
+  const values = typeof range.getDisplayValues === 'function' ? range.getDisplayValues() : range.getValues();
+  for (let r = 0; r < values.length; r++) {
+    const key = String(values[r][0] || '').trim().toLowerCase();
+    if (key === target) {
+      return String(values[r][1] || '').trim();
+    }
+  }
+  return '';
+}
+
 // Export hooks for automated Node.js unit testing (ignored by Google Apps Script runtime)
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -436,5 +453,6 @@ if (typeof module !== 'undefined' && module.exports) {
     _findNextEmptyGiftCardRow_,
     _findGiftCardBySerial_,
     _parseCurrencyInput_,
+    _getSettingValue_,
   };
 }

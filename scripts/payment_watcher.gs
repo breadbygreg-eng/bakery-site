@@ -40,17 +40,9 @@ const PAYMENT_LOG_SHEET_NAME = 'Payment Log';
 const PAYMENT_ALIASES_SHEET_NAME = 'Payment Aliases';
 const GIFT_CARDS_SHEET_NAME = 'Gift Cards';
 
-// Built-in nickname/spouse aliases (you can also add rows in the "Payment Aliases" tab)
-const DEFAULT_PAYMENT_ALIASES = {
-  'dub': 'justin.a.willits@gmail.com',
-  'jw': 'justin.a.willits@gmail.com',
-  'jdub': 'justin.a.willits@gmail.com',
-  'dubba': 'justin.a.willits@gmail.com',
-  'jenni chaves': 'jchaves@washingtonwaldorf.org',
-  'aryadne bryant': 'aryadne.bryant@gmail.com',
-  'a bryant': 'aryadne.bryant@gmail.com',
-  'andrew sample': 'dsample@washingtonwaldorf.org',
-};
+// Keep customer aliases in the private "Payment Aliases" Google Sheet tab (Cols A & B)
+// rather than hardcoding personal emails in this repository.
+const DEFAULT_PAYMENT_ALIASES = {};
 
 // Gmail search query (broad enough for direct + forwarded Venmo/Zelle alerts;
 // strict parser below filters out outbound order receipts, marketing, and outgoing transfers)
