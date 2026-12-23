@@ -368,6 +368,7 @@ class TestMenuPhotosAndTastingNotes(unittest.TestCase):
     def test_static_images_and_bread_pile_served(self):
         for path in (
             "/static/images/country-bread.jpg",
+            "/static/images/farmers-bread.jpg",
             "/static/images/whole-wheat.jpg",
             "/static/images/whole-wheat-sandwich.jpg",
             "/static/images/multigrain-sandwich.jpg",
