@@ -223,12 +223,39 @@ def enrich_menu_items(items):
         enriched.append(copy)
     return enriched
 
+_SHEET_CACHE = {"key": None, "spreadsheet": None, "expires_at": 0.0}
+_SHEET_CACHE_TTL_SECONDS = 1500  # 25 minutes on warm serverless instances
+
+
+def _reset_sheet_cache():
+    """Clear the cached gspread spreadsheet handle (useful in tests or after credential rotation)."""
+    _SHEET_CACHE["key"] = None
+    _SHEET_CACHE["spreadsheet"] = None
+    _SHEET_CACHE["expires_at"] = 0.0
+
+
 def get_sheet():
-    info = json.loads(os.environ.get('GOOGLE_SERVICE_ACCOUNT_JSON'))
+    sa_json = os.environ.get('GOOGLE_SERVICE_ACCOUNT_JSON') or ''
+    sheet_id = os.environ.get('GOOGLE_SHEET_ID') or ''
+    cache_key = (sheet_id, hashlib.sha256(sa_json.encode('utf-8')).hexdigest())
+    now_ts = time.time()
+    if (
+        _SHEET_CACHE["spreadsheet"] is not None
+        and _SHEET_CACHE["key"] == cache_key
+        and now_ts < _SHEET_CACHE["expires_at"]
+    ):
+        return _SHEET_CACHE["spreadsheet"]
+
+    info = json.loads(sa_json)
     scope = ['https://www.googleapis.com/auth/spreadsheets']
     creds = Credentials.from_service_account_info(info, scopes=scope)
     client = gspread.authorize(creds)
-    return client.open_by_key(os.environ.get('GOOGLE_SHEET_ID'))
+    spreadsheet = client.open_by_key(sheet_id)
+    _SHEET_CACHE["key"] = cache_key
+    _SHEET_CACHE["spreadsheet"] = spreadsheet
+    _SHEET_CACHE["expires_at"] = now_ts + _SHEET_CACHE_TTL_SECONDS
+    return spreadsheet
+
 
 def get_settings_dict(sheet=None):
     try:
@@ -239,6 +266,7 @@ def get_settings_dict(sheet=None):
     except Exception as e:
         print(f"Settings Error: {e}")
         return {}
+
 
 def _parse_bake_dates(settings_dict):
     bake_date_str = str(settings_dict.get('Next Bake Date', '01/01/2099')).strip()
@@ -257,12 +285,13 @@ def _parse_bake_dates(settings_dict):
     deadline_dt = deadline_dt.replace(hour=20, minute=0)
     return bake_date_dt, deadline_dt, f"{deadline_dt.strftime('%B')} {deadline_dt.day} at 8:00 PM"
 
-def get_bake_settings():
+
+def get_bake_settings(settings_dict=None, sheet=None):
     try:
-        sheet = get_sheet()
-        settings_sheet = sheet.worksheet("Settings")
-        data = settings_sheet.get_all_records()
-        settings_dict = {item['Setting Name']: item['Value'] for item in data if item.get('Setting Name')}
+        if settings_dict is None:
+            settings_dict = get_settings_dict(sheet=sheet)
+        if not settings_dict:
+            raise ValueError("Settings tab returned empty data")
         return _parse_bake_dates(settings_dict)
     except Exception as e:
         print(f"Settings Error: {e}")
@@ -563,14 +592,14 @@ def verify_bot_protection(req):
     return True, ""
 
 
-def lookup_gift_card(sheet, raw_serial):
+def lookup_gift_card(sheet, raw_serial, gc_ws=None):
     """Look up a physical gift certificate on the persistent 'Gift Cards' tab."""
     serial = normalize_gift_card_serial(raw_serial)
     if not serial:
         return None
     try:
-        gc_ws = sheet.worksheet(GIFT_CARDS_TAB)
-        rows = gc_ws.get_all_records()
+        ws = gc_ws or sheet.worksheet(GIFT_CARDS_TAB)
+        rows = ws.get_all_records()
     except Exception:
         return None
 
@@ -724,7 +753,12 @@ def apply_gift_card_to_order(
     if not serial:
         return fallback
 
-    card = lookup_gift_card(sheet, serial)
+    try:
+        gc_ws = sheet.worksheet(GIFT_CARDS_TAB)
+    except Exception:
+        gc_ws = None
+
+    card = lookup_gift_card(sheet, serial, gc_ws=gc_ws)
     if not card:
         fallback["error"] = f"Gift certificate {serial} was not found. Full balance is due via Venmo or Zelle."
         return fallback
@@ -765,9 +799,8 @@ def apply_gift_card_to_order(
     # Auto-register recipient on first use when Recipient Name (Col E) was left blank at issuance
     recipient_registered = False
     clean_customer_name = (customer_name or "").strip()
-    if not card.get("recipient_name") and clean_customer_name:
+    if not card.get("recipient_name") and clean_customer_name and gc_ws is not None:
         try:
-            gc_ws = sheet.worksheet(GIFT_CARDS_TAB)
             gc_ws.update_cell(card["row_number"], 5, clean_customer_name)
             recipient_registered = True
         except Exception as reg_err:
@@ -855,7 +888,7 @@ def build_pickup_details_html(logistics="", logistics_details="", notes=""):
     """Render the customer's selected pickup/delivery option, window/address, and notes for email HTML."""
     clean_logistics = (logistics or "").strip()
     clean_window = (logistics_details or "").strip()
-    if clean_window.upper() == "N/A":
+    if clean_window.upper() == "N/A" or clean_window.lower() == weekly_automation.PREORDER_DETAILS_MARKER.lower():
         clean_window = ""
     clean_notes = (notes or "").strip()
 
@@ -891,7 +924,7 @@ def build_pickup_details_html(logistics="", logistics_details="", notes=""):
     )
 
 def call_brevo_api(subject, recipient, html_content, timeout=8):
-    """Send a transactional email via Brevo v3 SMTP API with backup BCC and strict timeout."""
+    """Send a transactional email via the unified Brevo v3 client with backup BCC and strict timeout."""
     api_key = (os.environ.get('BREVO_API_KEY') or '').strip()
     recipient_clean = (recipient or '').strip()
     if not api_key:
@@ -900,30 +933,20 @@ def call_brevo_api(subject, recipient, html_content, timeout=8):
     if not recipient_clean:
         print("Brevo Error: recipient email is empty")
         return None
+    backup_bcc = (os.environ.get('BACKUP_BCC_EMAIL', SUPPORT_EMAIL) or SUPPORT_EMAIL).strip()
     try:
-        url = "https://api.brevo.com/v3/smtp/email"
-        backup_bcc = (os.environ.get('BACKUP_BCC_EMAIL', SUPPORT_EMAIL) or SUPPORT_EMAIL).strip()
-        data = {
-            "sender": {"name": "Aiara Bakery", "email": SUPPORT_EMAIL},
-            "to": [{"email": recipient_clean}],
-            "subject": subject,
-            "htmlContent": html_content
-        }
-        if backup_bcc and recipient_clean.lower() != backup_bcc.lower():
-            data["bcc"] = [{"email": backup_bcc}]
-        req = urllib.request.Request(url, data=json.dumps(data).encode('utf-8'), method='POST')
-        req.add_header('api-key', api_key)
-        req.add_header('accept', 'application/json')
-        req.add_header('Content-Type', 'application/json')
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            return response.status
-    except urllib.error.HTTPError as e:
-        err_body = ""
-        try:
-            err_body = e.read().decode('utf-8', errors='replace')[:500]
-        except Exception:
-            pass
-        print(f"Brevo HTTP Error ({e.code}) for {recipient_clean}: {err_body}")
+        status, body = weekly_automation.send_transactional_email(
+            subject,
+            html_content,
+            recipient=recipient_clean,
+            api_key=api_key,
+            bcc=backup_bcc,
+            timeout=timeout,
+        )
+        if status and 200 <= status < 300:
+            return status
+        err_preview = json.dumps(body)[:500] if isinstance(body, dict) else str(body)[:500]
+        print(f"Brevo HTTP Error ({status}) for {recipient_clean}: {err_preview}")
         return None
     except Exception as e:
         print(f"Brevo Error for {recipient_clean}: {e}")
@@ -944,8 +967,10 @@ def send_bakery_email(
     amount_due=None,
     gc_error="",
     delivery_fee=0.0,
+    deadline_text=None,
 ):
-    _, _, deadline_text = get_bake_settings()
+    if not is_late and not deadline_text:
+        _, _, deadline_text = get_bake_settings()
     formatted_total = format_currency(total)
     delivery_amt = round(max(0.0, float(delivery_fee or 0.0)), 2)
     gc_applied_amt = round(float(gc_applied or 0.0), 2)
@@ -960,7 +985,10 @@ def send_bakery_email(
             f'<td style="padding:8px 0;border-bottom:1px solid #ece4d8;text-align:right;color:#5d4037;font-weight:bold;white-space:nowrap;">+${delivery_amt:.2f}</td>'
             '</tr>'
         )
-    pickup_details_html = build_pickup_details_html(logistics, logistics_details, notes)
+    email_logistics_details = (
+        "" if (is_late and not is_special_delivery(logistics)) else logistics_details
+    )
+    pickup_details_html = build_pickup_details_html(logistics, email_logistics_details, notes)
     safe_name = html.escape(name.strip()) if name else ""
     encoded_recipient = urllib.parse.quote((recipient or "").strip(), safe="")
     safe_serial = html.escape((gc_serial or "").strip())
@@ -969,9 +997,11 @@ def send_bakery_email(
     if is_late:
         subject = "🍞 Pre-Order Received (Next Week's Bake)"
         status_alert = '<div style="background:#fff5f5;border:1px solid #feb2b2;padding:15px;margin-bottom:20px;color:#9b2c2c;border-radius:4px;"><strong>Notice:</strong> Your loaf is secured for <strong>NEXT week\'s bake.</strong></div>'
+        schedule_note_html = "<p>Next week's pickup schedule will be shared when the new menu drops.</p>"
     else:
         subject = "🍞 Aiara Bakery Order Received!"
         status_alert = "<p>We've received your order and added it to the bake list!</p>"
+        schedule_note_html = f"<p>Orders close on {html.escape(deadline_text)}.</p>" if deadline_text else ""
 
     gc_error_html = ""
     if gc_error:
@@ -1052,7 +1082,7 @@ def send_bakery_email(
             </div>
             {pickup_details_html}
             {payment_section_html}
-            <p>Orders close on {html.escape(deadline_text)}.</p>
+            {schedule_note_html}
             <small style="color:#888;">Aiara Bakery | <a href="{unsubscribe_url}">Unsubscribe</a></small>
         </div></body></html>
     """
@@ -1208,19 +1238,23 @@ def home():
         sheet = get_sheet()
         items = sheet.worksheet("Menu").get_all_records()
         visible_items = enrich_menu_items([i for i in items if i.get('Status') == 'Active'])
-        settings = {i['Setting Name']: i['Value'] for i in sheet.worksheet("Settings").get_all_records() if i.get('Setting Name')}
-        bake_dt, deadline_dt, deadline_text = get_bake_settings()
+        settings = get_settings_dict(sheet)
+        bake_dt, deadline_dt, deadline_text = get_bake_settings(settings_dict=settings)
         now_ny = datetime.now(ZoneInfo('America/New_York'))
         settings['Formatted Bake Date'] = f"{bake_dt.strftime('%B')} {bake_dt.day}"
         settings['Formatted Deadline'] = deadline_text
         time_until_deadline = deadline_dt - now_ny
         settings['is_closing_soon'] = timedelta(hours=0) < time_until_deadline <= timedelta(hours=6)
         apply_special_delivery_context(settings, now_ny)
-        if now_ny > deadline_dt and settings.get('Store Status') != 'Closed':
+        if now_ny > deadline_dt and str(settings.get('Store Status', '')).strip() != 'Closed':
             settings['Store Status'] = 'Pre-Order'
+        is_pre_order = str(settings.get('Store Status', '')).strip().lower() == 'pre-order'
         for key, set_key in [('window_list', 'Pickup Windows'), ('dc_window_list', 'DC Pickup Windows'), 
                              ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
-            if settings.get(set_key): settings[key] = [w.strip() for w in settings[set_key].split(',')]
+            if is_pre_order:
+                settings[key] = []
+            elif settings.get(set_key):
+                settings[key] = [w.strip() for w in settings[set_key].split(',')]
         return render_template('index.html', items=visible_items, details=settings)
     except Exception as e:
         print(f"Home Page Error: {e}")
@@ -1281,26 +1315,33 @@ def submit():
         timestamp = datetime.now(ZoneInfo('America/New_York'))
         sheet = get_sheet()
         settings = get_settings_dict(sheet)
-        if str(settings.get('Store Status', '')).strip().lower() == 'closed':
+        store_status_lower = str(settings.get('Store Status', '')).strip().lower()
+        if store_status_lower == 'closed':
             return _render_error(
                 "Ordering Is Currently Closed",
                 "The oven is resting and ordering is closed for this bake. Join our weekly menu list on the home page to hear when the next bake opens.",
                 status_code=400,
                 back_url="/",
             )
-        _, deadline_dt, _ = _parse_bake_dates(settings) if settings.get('Next Bake Date') else get_bake_settings()
-        is_late = timestamp > deadline_dt
+        _, deadline_dt, deadline_text = get_bake_settings(settings_dict=settings)
+        is_late = (timestamp > deadline_dt) or (store_status_lower == 'pre-order')
         delivery_selected = is_special_delivery(logistics_choice, settings)
         delivery_fee = get_delivery_fee(logistics_choice, settings)
-        field_key = 'delivery_address' if delivery_selected else LOGISTICS_MAP.get(logistics_choice)
-        logistics_details = (request.form.get(field_key, 'N/A') if field_key else "N/A").strip()
-        if delivery_selected and not logistics_details:
-            return _render_error(
-                "Delivery Address Required",
-                "Please go back and enter your delivery address.",
-                status_code=400,
-                back_url="/",
-            )
+        if delivery_selected:
+            logistics_details = (request.form.get('delivery_address', '') or '').strip()
+            if not logistics_details:
+                return _render_error(
+                    "Delivery Address Required",
+                    "Please go back and enter your delivery address.",
+                    status_code=400,
+                    back_url="/",
+                )
+        elif is_late:
+            # Mark as pending next week's schedule so weekly-check automatically sends the pickup date/time once Open
+            logistics_details = weekly_automation.PREORDER_DETAILS_MARKER
+        else:
+            field_key = LOGISTICS_MAP.get(logistics_choice)
+            logistics_details = (request.form.get(field_key, 'N/A') if field_key else "N/A").strip() or "N/A"
         notes = (request.form.get('notes') or '').strip()
         is_subscribing = "Yes" if request.form.get('subscription') else "No"
 
@@ -1383,6 +1424,7 @@ def submit():
             amount_due=gc_result["amount_due"],
             gc_error=gc_result["error"],
             delivery_fee=delivery_fee,
+            deadline_text=deadline_text,
         )
         if is_subscribing == "Yes":
             send_subscription_email("Welcome to the VIP Roster!", contact, name)
@@ -1397,6 +1439,8 @@ def submit():
             'notes': notes,
             'is_late': is_late,
         }
+        if not is_late and deadline_text:
+            redirect_params['deadline_text'] = deadline_text
         if gc_result["ok"]:
             redirect_params['gc_serial'] = gc_result['serial']
             redirect_params['gc_applied'] = f"{gc_result['applied']:.2f}"
@@ -1480,8 +1524,8 @@ def early_access():
         sheet = get_sheet()
         items = sheet.worksheet("Menu").get_all_records()
         visible_items = enrich_menu_items([i for i in items if i.get('Status') == 'Active'])
-        settings = {i['Setting Name']: i['Value'] for i in sheet.worksheet("Settings").get_all_records() if i.get('Setting Name')}
-        bake_dt, _, deadline_text = get_bake_settings()
+        settings = get_settings_dict(sheet)
+        bake_dt, _, deadline_text = get_bake_settings(settings_dict=settings)
         now_ny = datetime.now(ZoneInfo('America/New_York'))
         settings['Formatted Bake Date'], settings['Formatted Deadline'], settings['Store Status'] = f"{bake_dt.strftime('%B')} {bake_dt.day}", deadline_text, 'Open'
         apply_special_delivery_context(settings, now_ny)
@@ -1504,8 +1548,8 @@ def vip():
         all_active = enrich_menu_items([i for i in sheet.worksheet("Menu").get_all_records() if i.get('Status') == 'Active'])
         items = [i for i in all_active if str(i.get('VIP', '')).strip().lower() != 'no' and not is_vip_addon_item(i)]
         addon_items = [i for i in all_active if is_vip_addon_item(i)]
-        settings = {i['Setting Name']: i['Value'] for i in sheet.worksheet("Settings").get_all_records() if i.get('Setting Name')}
-        bake_dt, _, _ = get_bake_settings()
+        settings = get_settings_dict(sheet)
+        bake_dt, _, _ = get_bake_settings(settings_dict=settings)
         now_ny = datetime.now(ZoneInfo('America/New_York'))
         settings['Next Bake Date'] = f"{bake_dt.strftime('%B')} {bake_dt.day}"
         apply_special_delivery_context(settings, now_ny, is_vip=True)
@@ -1755,8 +1799,13 @@ def success():
     is_delivery = is_special_delivery(logistics)
     notes = request.args.get('notes', '').strip()
     is_late = request.args.get('is_late') == 'True'
-    details = get_settings_dict()
-    deadline_text = _parse_bake_dates(details)[2] if details.get('Next Bake Date') else None
+    if is_late and not is_delivery:
+        logistics_details = ''
+    deadline_text = (request.args.get('deadline_text') or '').strip() or None
+    details = {}
+    if not is_late and not deadline_text:
+        details = get_settings_dict()
+        deadline_text = _parse_bake_dates(details)[2] if details.get('Next Bake Date') else None
     return render_template(
         'success.html',
         name=name,

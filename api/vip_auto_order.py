@@ -125,7 +125,7 @@ def _get_row_logistics(row):
 
 def _get_row_logistics_details(row):
     val = _first_by_norm_keys(row, {"logisticsdetails", "window", "pickupwindow", "deliverywindow", "details", "timewindow"})
-    return "" if val.upper() == "N/A" else val
+    return "" if val.upper() == "N/A" or val.lower() == wa.PREORDER_DETAILS_MARKER.lower() else val
 
 
 def _get_row_timestamp(row):
@@ -155,12 +155,13 @@ def load_normalized_orders(orders_ws):
                 if not email and not loaf:
                     continue
                 details = cell(ORD_COL_LOGISTICS_DETAILS)
+                is_placeholder = details.upper() == "N/A" or details.lower() == wa.PREORDER_DETAILS_MARKER.lower()
                 normalized.append({
                     "timestamp": parse_order_timestamp(cell(ORD_COL_TIMESTAMP)),
                     "email": email if "@" in email else "",
                     "loaf": loaf,
                     "logistics": cell(ORD_COL_LOGISTICS),
-                    "logistics_details": "" if details.upper() == "N/A" else details,
+                    "logistics_details": "" if is_placeholder else details,
                 })
             return normalized
 

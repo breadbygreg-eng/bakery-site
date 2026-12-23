@@ -121,6 +121,7 @@ class TestPhase1SafetyFixes(unittest.TestCase):
     def test_call_brevo_api_sets_timeout_and_logs_http_errors(self):
         mock_resp = MagicMock()
         mock_resp.status = 201
+        mock_resp.read.return_value = b'{"messageId":"abc"}'
         mock_resp.__enter__.return_value = mock_resp
 
         with patch.dict(os.environ, {"BREVO_API_KEY": "test-key"}, clear=False), \

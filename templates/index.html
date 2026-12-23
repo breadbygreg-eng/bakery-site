@@ -495,6 +495,7 @@
                         {% endif %}
                     </select>
 
+                    {% if details['Store Status'] != 'Pre-Order' %}
                     <!-- Clarksburg -->
                     <div id="pickupArea" style="display:none; margin-bottom: 15px; background: #fff; padding: 10px; border-radius: 4px;">
                         <label>Clarksburg Window</label>
@@ -518,6 +519,7 @@
                         <label>Woodmont Window</label>
                         <select name="woodmont_window">{% for w in details['woodmont_window_list'] %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
                     </div>
+                    {% endif %}
 
                     {% if details.get('show_special_delivery') %}
                     <!-- Configurable Delivery Option -->
@@ -665,22 +667,26 @@
 
         function toggleLogistics() {
             const val = document.getElementById('logistics').value;
+            const pickupArea = document.getElementById('pickupArea');
+            const dcArea = document.getElementById('dcArea');
+            const schoolArea = document.getElementById('schoolArea');
+            const woodmontArea = document.getElementById('woodmontArea');
             
             // First, hide all areas
-            document.getElementById('pickupArea').style.display = 'none';
-            document.getElementById('dcArea').style.display = 'none';
-            document.getElementById('schoolArea').style.display = 'none';
-            document.getElementById('woodmontArea').style.display = 'none';
+            if (pickupArea) pickupArea.style.display = 'none';
+            if (dcArea) dcArea.style.display = 'none';
+            if (schoolArea) schoolArea.style.display = 'none';
+            if (woodmontArea) woodmontArea.style.display = 'none';
             const deliveryArea = document.getElementById('deliveryArea');
             const deliveryInput = document.getElementById('deliveryAddress');
             if (deliveryArea) deliveryArea.style.display = 'none';
             if (deliveryInput) deliveryInput.required = false;
 
             // Show the relevant one
-            if (val === 'Clarksburg Resident (Pickup)') document.getElementById('pickupArea').style.display = 'block';
-            if (val === 'Washington, DC 29th St NW') document.getElementById('dcArea').style.display = 'block';
-            if (val === 'WWS (Pickup)') document.getElementById('schoolArea').style.display = 'block';
-            if (val === '8001 Woodmont (Front desk delivery)') document.getElementById('woodmontArea').style.display = 'block';
+            if (val === 'Clarksburg Resident (Pickup)' && pickupArea) pickupArea.style.display = 'block';
+            if (val === 'Washington, DC 29th St NW' && dcArea) dcArea.style.display = 'block';
+            if (val === 'WWS (Pickup)' && schoolArea) schoolArea.style.display = 'block';
+            if (val === '8001 Woodmont (Front desk delivery)' && woodmontArea) woodmontArea.style.display = 'block';
             if (SPECIAL_DELIVERY_OPTION && val === SPECIAL_DELIVERY_OPTION && deliveryArea) {
                 deliveryArea.style.display = 'block';
                 if (deliveryInput) deliveryInput.required = true;

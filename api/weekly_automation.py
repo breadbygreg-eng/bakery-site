@@ -38,6 +38,15 @@ LIST_REGULAR = int(os.environ.get("BREVO_LIST_REGULAR", "2"))
 LIST_VIP_ACTIVE = int(os.environ.get("BREVO_LIST_VIP", "3"))
 LIST_VIP_ALL = int(os.environ.get("BREVO_LIST_VIP_ALL", "4"))
 
+PREORDER_DETAILS_MARKER = "TBD (Pre-Order)"
+
+LOGISTICS_SETTING_KEYS = {
+    "Clarksburg Resident (Pickup)": "Pickup Windows",
+    "Washington, DC 29th St NW": "DC Pickup Windows",
+    "WWS (Pickup)": "WWS (Pickup) Info",
+    "8001 Woodmont (Front desk delivery)": "8001 Woodmont (Front desk delivery)",
+}
+
 KNOWN_GOOD_DOMAINS = {
     "gmail.com", "googlemail.com", "yahoo.com", "hotmail.com", "outlook.com",
     "live.com", "icloud.com", "me.com", "mac.com", "aol.com", "comcast.net",
@@ -179,7 +188,7 @@ def has_paid_for_month(last_date_paid_str, ref_dt=None):
     return timedelta(days=0) <= (now - paid_dt) <= timedelta(days=10)
 
 
-def send_transactional_email(subject, html_content, recipient=OWNER_EMAIL, api_key=None):
+def send_transactional_email(subject, html_content, recipient=OWNER_EMAIL, api_key=None, bcc=None, timeout=15):
     """Send an instant transactional email via Brevo SMTP API."""
     payload = {
         "sender": {"name": SENDER_NAME, "email": SENDER_EMAIL},
@@ -187,7 +196,11 @@ def send_transactional_email(subject, html_content, recipient=OWNER_EMAIL, api_k
         "subject": subject,
         "htmlContent": html_content,
     }
-    return brevo_request("POST", "smtp/email", payload, api_key=api_key)
+    if bcc:
+        bcc_clean = str(bcc).strip()
+        if bcc_clean and bcc_clean.lower() != str(recipient or "").strip().lower():
+            payload["bcc"] = [{"email": bcc_clean}]
+    return brevo_request("POST", "smtp/email", payload, api_key=api_key, timeout=timeout)
 
 
 # --- GOOGLE SHEETS -> BREVO SYNC ---
@@ -851,7 +864,162 @@ def render_regular_email_html(bake_dt, deadline_dt, menu_items, settings, emphas
 </html>"""
 
 
-def render_audit_report_html(bake_date_str, sync_results, flagged_contacts, created_campaigns):
+def resolve_preorder_pickup_window(logistics_choice, settings):
+    """Look up this week's live pickup/delivery window in Settings for a Pre-Order customer's location."""
+    choice = str(logistics_choice or "").strip()
+    setting_key = LOGISTICS_SETTING_KEYS.get(choice)
+    if not setting_key:
+        return ""
+    raw = str((settings or {}).get(setting_key) or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    if low in ("n/a", "tbd", PREORDER_DETAILS_MARKER.lower(), choice.lower()):
+        return ""
+    windows = [w.strip() for w in raw.split(",") if w.strip()]
+    return " / ".join(windows)
+
+
+def render_preorder_followup_email_html(customer_name, bake_dt, order_summary, logistics_choice, pickup_window):
+    """Render branded schedule confirmation email for customers who ordered during Pre-Order."""
+    safe_name = escape((customer_name or "").strip())
+    bake_long = format_long_date(bake_dt)
+    safe_summary = escape((order_summary or "Your bread order").strip())
+    safe_location = escape((logistics_choice or "").strip())
+    safe_window = escape((pickup_window or "").strip())
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family:Lato,Helvetica,Arial,sans-serif;background-color:#f4f4f4;margin:0;padding:20px;color:#333333;line-height:1.6;">
+    <div style="max-width:600px;margin:0 auto;background-color:#ffffff;border-radius:8px;overflow:hidden;border:1px solid #e6d5c3;">
+        <div style="background-color:#5d4037;color:#ffffff;padding:26px 24px;text-align:center;border-bottom:4px solid #d4a373;">
+            <h2 style="margin:0;font-family:Georgia,serif;color:#ffffff;">Aiara Bakery</h2>
+            <p style="margin:6px 0 0 0;color:#d4a373;font-size:0.82rem;text-transform:uppercase;letter-spacing:1.5px;font-weight:bold;">Pickup &amp; Delivery Schedule Update</p>
+        </div>
+        <div style="padding:26px 24px;">
+            <p style="margin-top:0;">Hello{"" if not safe_name else " " + safe_name},</p>
+            <p>Thank you for pre-ordering with Aiara Bakery! Our schedule for the <strong>{escape(bake_long)}</strong> bake is now set, and your order is on the bake list.</p>
+            <div style="background:#fdfaf5;padding:18px 20px;border:1px solid #e6d5c3;border-left:4px solid #d4a373;border-radius:4px;margin:20px 0;">
+                <h3 style="margin:0 0 10px 0;color:#5d4037;font-size:1.05rem;">Your Confirmed Schedule</h3>
+                <p style="margin:0 0 6px 0;"><strong>Order:</strong> {safe_summary}</p>
+                <p style="margin:0 0 6px 0;"><strong>Location:</strong> {safe_location}</p>
+                <p style="margin:0;"><strong>Pickup / Delivery Window:</strong> {safe_window}</p>
+            </div>
+            <p style="font-size:0.93rem;color:#555555;">Need to adjust your pickup time or make a change to your order? Just reply directly to this email.</p>
+            <p style="margin-bottom:0;">Warmly,<br><strong>Greg</strong><br>Aiara Bakery</p>
+        </div>
+    </div>
+</body>
+</html>"""
+
+
+def send_preorder_schedule_followups(sheet, bake_dt, settings, api_key=None):
+    """
+    Find pending Pre-Order rows in `Orders` (Col F == 'TBD (Pre-Order)'), email each customer
+    their confirmed pickup/delivery schedule (BCC Greg), and update `Orders!F` so they are
+    never emailed twice.
+    """
+    results = {"sent": [], "skipped": [], "errors": []}
+    try:
+        orders_ws = sheet.worksheet("Orders")
+    except Exception:
+        return results
+
+    rows_data = []
+    if hasattr(orders_ws, "get_all_values"):
+        values = orders_ws.get_all_values()
+        if values and len(values) > 1:
+            for idx, row in enumerate(values[1:], start=2):
+                def cell(i):
+                    return str(row[i]).strip() if i < len(row) else ""
+                rows_data.append({
+                    "row_num": idx,
+                    "name": cell(1),
+                    "email": cell(2).lower(),
+                    "summary": cell(3),
+                    "logistics": cell(4),
+                    "details": cell(5),
+                })
+    else:
+        for idx, rec in enumerate(orders_ws.get_all_records(), start=2):
+            rows_data.append({
+                "row_num": idx,
+                "name": str(rec.get("Name") or "").strip(),
+                "email": str(rec.get("Contact") or rec.get("Email") or "").strip().lower(),
+                "summary": str(rec.get("Order Summary") or "").strip(),
+                "logistics": str(rec.get("Logistics Choice") or rec.get("Delivery Method") or "").strip(),
+                "details": str(rec.get("Details") or rec.get("Window") or "").strip(),
+            })
+
+    bake_short = format_short_date(bake_dt)
+    marker_lower = PREORDER_DETAILS_MARKER.lower()
+
+    for row in rows_data:
+        if row["details"].lower() != marker_lower:
+            continue
+        email = row["email"]
+        name = row["name"] or "Customer"
+        logistics = row["logistics"]
+        if not EMAIL_RE.match(email):
+            results["skipped"].append({
+                "row": row["row_num"],
+                "name": name,
+                "email": email,
+                "logistics": logistics,
+                "reason": "Missing or invalid email address",
+            })
+            continue
+
+        window = resolve_preorder_pickup_window(logistics, settings)
+        if not window:
+            results["skipped"].append({
+                "row": row["row_num"],
+                "name": name,
+                "email": email,
+                "logistics": logistics,
+                "reason": f"No pickup window configured yet in Settings for '{logistics}'",
+            })
+            continue
+
+        html_body = render_preorder_followup_email_html(
+            name,
+            bake_dt,
+            row["summary"],
+            logistics,
+            window,
+        )
+        subject = f"🍞 Your Pickup Schedule Is Set! ({bake_short} Bake)"
+        try:
+            st, res = send_transactional_email(
+                subject,
+                html_body,
+                recipient=email,
+                api_key=api_key,
+                bcc=OWNER_EMAIL,
+                timeout=10,
+            )
+            if st in (200, 201, 202, 204):
+                orders_ws.update_cell(row["row_num"], 6, window)
+                results["sent"].append({
+                    "row": row["row_num"],
+                    "name": name,
+                    "email": email,
+                    "logistics": logistics,
+                    "window": window,
+                })
+            else:
+                results["errors"].append(f"Pre-Order follow-up for {email}: HTTP {st} {res}")
+        except Exception as e:
+            results["errors"].append(f"Pre-Order follow-up for {email}: {e}")
+
+    return results
+
+
+def render_audit_report_html(bake_date_str, sync_results, flagged_contacts, created_campaigns, preorder_followups=None):
     """Render the Flag-First Weekly Audit & Sync Summary email sent to Greg."""
     camp_rows = "".join(
         f"<li><strong>{escape(c['label'])}</strong> &mdash; Brevo Draft <code>#{c['id']}</code> "
@@ -894,6 +1062,35 @@ def render_audit_report_html(bake_date_str, sync_results, flagged_contacts, crea
         if errors else ""
     )
 
+    po = preorder_followups or {}
+    po_sent = po.get("sent") or []
+    po_skipped = po.get("skipped") or []
+    po_errors = po.get("errors") or []
+    preorder_section = ""
+    if po_sent or po_skipped or po_errors:
+        sent_items = "".join(
+            f"<li><strong>{escape(x['name'])}</strong> ({escape(x['email'])}) &mdash; "
+            f"{escape(x['logistics'])}: <em>{escape(x['window'])}</em> (Orders!F{x['row']} updated)</li>"
+            for x in po_sent
+        ) or "<li>None</li>"
+        skipped_html = ""
+        if po_skipped:
+            sk_items = "".join(
+                f"<li><strong>{escape(x['name'])}</strong> ({escape(x['email'])}) &mdash; {escape(x['reason'])}</li>"
+                for x in po_skipped
+            )
+            skipped_html = f"<p style='color:#b36b00;margin-bottom:4px;'><strong>Needs Attention (Skipped):</strong></p><ul>{sk_items}</ul>"
+        po_err_html = (
+            f"<p style='color:#c0392b;'><strong>Errors:</strong> {escape('; '.join(po_errors))}</p>"
+            if po_errors else ""
+        )
+        preorder_section = f"""
+            <h3 style="color:#5d4037;">4. Pre-Order Schedule Follow-Up Emails ({len(po_sent)} sent)</h3>
+            <ul>{sent_items}</ul>
+            {skipped_html}
+            {po_err_html}
+        """
+
     return f"""<!DOCTYPE html>
 <html>
 <body style="font-family:Lato,Helvetica,Arial,sans-serif;color:#333;line-height:1.5;background:#f4f4f4;padding:20px;">
@@ -919,6 +1116,7 @@ def render_audit_report_html(bake_date_str, sync_results, flagged_contacts, crea
             <h3 style="color:#5d4037;">3. Flag-First Spam-Bot &amp; Deliverability Review ({len(flagged_contacts)} flagged)</h3>
             <p style="font-size:0.88rem;color:#666;margin-top:0;">No contacts were removed. Review the items below and clean up or fix typos in Brevo (or reply in chat).</p>
             {flag_section}
+            {preorder_section}
         </div>
     </div>
 </body>
@@ -955,7 +1153,8 @@ def run_weekly_pipeline(sheet, force=False, sync_only=False, api_key=None):
     2. Syncs Subscribers & Bread Subscriptions -> Brevo Lists 2, 3, 4.
     3. Runs Flag-First spam-bot & deliverability audit (read-only).
     4. If `Next Bake Date` has changed since `Last Drafted Bake Date` (and Store Status == Open,
-       or force=True), creates BOTH VIP & Regular Brevo drafts, sends test previews + report
+       or force=True), creates BOTH VIP & Regular Brevo drafts, automatically notifies any
+       pending Pre-Order customers of their confirmed pickup window, sends test previews + report
        to greg@aiarabakery.com, and updates `Last Drafted Bake Date` in Settings.
     """
     settings_ws = sheet.worksheet("Settings")
@@ -1107,9 +1306,22 @@ def run_weekly_pipeline(sheet, force=False, sync_only=False, api_key=None):
         # Send instant transactional test preview to Greg
         send_transactional_email(f"[TEST - Regular Draft #{res_reg['id']}] {reg_subject}", reg_html, api_key=api_key)
 
+    # Automatically notify any pending Pre-Order customers once Store Status is Open with the new schedule
+    preorder_followups = (
+        send_preorder_schedule_followups(sheet, bake_dt, settings, api_key=api_key)
+        if store_status.lower() == "open"
+        else {"sent": [], "skipped": [], "errors": []}
+    )
+
     # Run Flag-First bot audit and email summary to Greg
     flagged = audit_contacts_flag_first(brevo_contacts, check_dns=True)
-    report_html = render_audit_report_html(next_bake_raw, sync_results, flagged, created_campaigns)
+    report_html = render_audit_report_html(
+        next_bake_raw,
+        sync_results,
+        flagged,
+        created_campaigns,
+        preorder_followups=preorder_followups,
+    )
     send_transactional_email(
         f"Aiara Bakery Weekly Drafts & List Audit ({bake_short})",
         report_html,
@@ -1129,4 +1341,5 @@ def run_weekly_pipeline(sheet, force=False, sync_only=False, api_key=None):
         "campaigns": created_campaigns,
         "sync": sync_results,
         "flagged_count": len(flagged),
+        "preorder_followups": preorder_followups,
     }
