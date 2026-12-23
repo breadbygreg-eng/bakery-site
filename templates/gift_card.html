@@ -1,30 +1,20 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Gift Certificates | Aiara Bakery</title>
+{% extends "base.html" %}
+{% block title %}Gift Certificates | Aiara Bakery{% endblock %}
+{% block meta %}
     <meta name="description" content="Purchase an Aiara Bakery sourdough gift certificate or check your remaining balance.">
-    <link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:ital,wght@0,400;0,700;1,700&family=Lato:wght@400;700&display=swap" rel="stylesheet">
+{% endblock %}
+
+{% block head_extra %}
     {% if turnstile_enabled %}
     <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
     {% endif %}
+{% endblock %}
+
+{% block styles %}
     <style>
-        :root {
-            --primary-brown: #5d4037;
-            --accent-gold: #d4a373;
-            --cream-bg: #fdfaf5;
-            --ink-body: #3b312b;
-            --ink-muted: #7a7068;
-            --venmo-blue: #008CFF;
-        }
         body {
-            margin: 0;
-            padding: 0;
-            font-family: 'Lato', sans-serif;
             background-color: var(--primary-brown);
             color: white;
-            min-height: 100vh;
         }
         .container { max-width: 560px; margin: 0 auto; padding: 40px 20px; }
         header { text-align: center; margin-bottom: 24px; }
@@ -205,17 +195,6 @@
             margin-bottom: 6px;
             border-radius: 4px;
         }
-        .venmo-btn {
-            display: inline-block;
-            background: var(--venmo-blue);
-            color: white;
-            padding: 12px 22px;
-            text-decoration: none;
-            font-weight: bold;
-            border-radius: 4px;
-            font-size: 0.98rem;
-            margin-top: 10px;
-        }
         .meta {
             margin: 10px 0 0 0;
             font-size: 0.88rem;
@@ -244,8 +223,9 @@
             .row-2 { grid-template-columns: 1fr; gap: 0; }
         }
     </style>
-</head>
-<body>
+{% endblock %}
+
+{% block body %}
     <div class="container">
         <header>
             <h1>Aiara Bakery</h1>
@@ -417,7 +397,9 @@
 
         <a href="/" class="back-link">&larr; Back to Weekly Bread Order Page</a>
     </div>
+{% endblock %}
 
+{% block scripts %}
     <script>
         function switchTab(tab) {
             document.getElementById('tabBtnBuy').classList.toggle('active', tab === 'buy');
@@ -441,5 +423,4 @@
         }
         updatePurchaseTotal();
     </script>
-</body>
-</html>
+{% endblock %}

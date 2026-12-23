@@ -1,398 +1,204 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>VIP Portal | Aiara Bakery</title>
-    <meta name="description" content="Aiara Bakery VIP Bread Club weekly loaf selection portal.">
-    <!-- Brand Fonts -->
-    <link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:ital,wght@0,400;0,700;1,700&family=Lato:wght@400;700&display=swap" rel="stylesheet">
-    <style>
-        :root { 
-            --primary-brown: #5d4037; 
-            --accent-gold: #d4a373; 
-            --premium-color: #c53030; 
-            --cream-bg: #fdfaf5;
-            --ink-body: #3b312b;
-            --ink-muted: #7a7068;
-        }
-        
-        body { 
-            margin: 0; 
-            padding: 0; 
-            font-family: 'Lato', sans-serif; 
-            background: radial-gradient(circle at center, #2e241c 0%, #120e0c 100%); 
-            color: white; 
-            min-height: 100vh; 
-        }
+{% extends "base.html" %}
 
-        .container { max-width: 680px; margin: 0 auto; padding: 40px 20px; }
-        
-        header { text-align: center; margin-bottom: 30px; }
-        header h1 { 
-            font-family: 'Roboto Slab', serif; 
-            font-size: 3rem; 
-            color: var(--accent-gold); 
-            font-style: italic; 
-            margin-bottom: 5px;
-        }
+{% block title %}VIP Portal | Aiara Bakery{% endblock %}
 
-        .bake-info { 
-            background: white; 
-            color: #333; 
-            padding: 15px; 
-            text-align: center; 
-            border-radius: 2px; 
-            margin-bottom: 25px; 
-            border-bottom: 4px solid var(--accent-gold); 
-            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
-        }
+{% block meta %}
+<meta name="description" content="Aiara Bakery VIP Bread Club weekly loaf selection portal.">
+{% endblock %}
 
-        .menu-section { 
-            background: white; 
-            color: #333; 
-            padding: 30px; 
-            border-radius: 2px; 
-            margin-bottom: 20px; 
-            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
-        }
+{% block styles %}
+<style>
+    body {
+        background: radial-gradient(circle at center, #2e241c 0%, #120e0c 100%);
+        color: white;
+    }
 
-        h2 { 
-            font-family: 'Roboto Slab', serif; 
-            color: var(--primary-brown); 
-            margin-top: 0; 
-            border-bottom: 2px solid #eee;
-            padding-bottom: 10px;
-            font-size: 1.5rem;
-        }
+    .container { max-width: 680px; margin: 0 auto; padding: 40px 20px; }
 
-        .item { 
-            display: flex; 
-            justify-content: space-between; 
-            align-items: flex-start; 
-            gap: 16px;
-            padding: 18px 0; 
-            border-bottom: 1px solid #f0ece7; 
-        }
-        .item:last-child { border-bottom: none; padding-bottom: 4px; }
+    header { text-align: center; margin-bottom: 30px; }
+    header h1 {
+        font-family: 'Roboto Slab', serif;
+        font-size: 3rem;
+        color: var(--accent-gold);
+        font-style: italic;
+        margin-bottom: 5px;
+    }
 
-        .item-thumb-btn {
-            position: relative;
-            flex-shrink: 0;
-            width: 92px;
-            height: 92px;
-            padding: 0;
-            margin: 0;
-            border: 1px solid #e4dad0;
-            border-radius: 6px;
-            overflow: hidden;
-            background: var(--cream-bg);
-            cursor: pointer;
-            box-shadow: 0 2px 6px rgba(93, 64, 55, 0.14);
-            transition: transform 0.2s ease, box-shadow 0.2s ease;
-        }
-        .item-thumb-btn:hover {
-            transform: translateY(-1px);
-            box-shadow: 0 5px 14px rgba(93, 64, 55, 0.24);
-        }
-        .item-thumb-btn img {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            display: block;
-            transition: transform 0.25s ease;
-        }
-        .item-thumb-btn:hover img { transform: scale(1.05); }
-        .thumb-zoom {
-            position: absolute;
-            right: 5px;
-            bottom: 5px;
-            width: 22px;
-            height: 22px;
-            border-radius: 50%;
-            background: rgba(44, 30, 22, 0.72);
-            color: #fff;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            pointer-events: none;
-        }
+    .bake-info {
+        background: white;
+        color: #333;
+        padding: 15px;
+        text-align: center;
+        border-radius: 2px;
+        margin-bottom: 25px;
+        border-bottom: 4px solid var(--accent-gold);
+        box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+    }
 
-        .item-details { flex-grow: 1; min-width: 0; }
-        .item-name {
-            font-family: 'Roboto Slab', serif;
-            font-size: 1.1rem;
-            color: var(--primary-brown);
-            display: block;
-            line-height: 1.3;
-        }
-        .tasting-notes {
-            margin: 5px 0 6px 0;
-            font-size: 0.91rem;
-            line-height: 1.5;
-            color: var(--ink-body);
-        }
-        .ingredients-line {
-            display: block;
-            font-size: 0.78rem;
-            line-height: 1.45;
-            color: var(--ink-muted);
-            font-style: italic;
-            margin-top: 3px;
-        }
-        .ingredients-label {
-            font-style: normal;
-            font-weight: bold;
-            color: #6b5d54;
-        }
+    .menu-section {
+        background: white;
+        color: #333;
+        padding: 30px;
+        border-radius: 2px;
+        margin-bottom: 20px;
+        box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+    }
 
-        /* Dropdown Fix: appearance: none + custom SVG arrow for breathing room */
-        .qty-select {
-            width: 75px; 
-            height: 38px; 
-            padding: 0 35px 0 10px; /* Right padding for the arrow */
-            border: 1px solid #ddd; 
-            border-radius: 4px; 
-            font-weight: bold;
-            font-family: 'Lato', sans-serif;
-            background-color: white;
-            cursor: pointer;
-            box-sizing: border-box;
-            margin: 0;
-            color: #333;
-            appearance: none;
-            -webkit-appearance: none;
-            -moz-appearance: none;
-            background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235d4037' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
-            background-repeat: no-repeat;
-            background-position: right 10px center; /* Arrow breathing room */
-            background-size: 16px;
-        }
+    h2 {
+        font-family: 'Roboto Slab', serif;
+        color: var(--primary-brown);
+        margin-top: 0;
+        border-bottom: 2px solid #eee;
+        padding-bottom: 10px;
+        font-size: 1.5rem;
+    }
 
-        .lightbox {
-            display: none;
-            position: fixed;
-            inset: 0;
-            background: rgba(18, 13, 10, 0.86);
-            backdrop-filter: blur(4px);
-            z-index: 1100;
-            align-items: center;
-            justify-content: center;
-            padding: 20px;
-            box-sizing: border-box;
-        }
-        .lightbox.open { display: flex; }
-        .lightbox-card {
-            position: relative;
-            background: #fff;
-            color: var(--ink-body);
-            max-width: 540px;
-            width: 100%;
-            border-radius: 6px;
-            overflow: hidden;
-            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
-        }
-        .lightbox-close {
-            position: absolute;
-            top: 12px;
-            right: 12px;
-            width: 36px;
-            height: 36px;
-            padding: 0;
-            border-radius: 50%;
-            border: none;
-            background: rgba(34, 24, 18, 0.78);
-            color: #fff;
-            font-size: 1.35rem;
-            line-height: 1;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-family: 'Lato', sans-serif;
-            text-transform: none;
-            letter-spacing: 0;
-            z-index: 2;
-        }
-        .lightbox-close:hover { background: var(--primary-brown); }
-        .lightbox-img-wrap {
-            background: #1e1612;
-            max-height: 62vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            overflow: hidden;
-        }
-        .lightbox-img-wrap img {
-            width: 100%;
-            max-height: 62vh;
-            object-fit: contain;
-            display: block;
-        }
-        .lightbox-body {
-            padding: 20px 24px 22px 24px;
-            background: var(--cream-bg);
-            border-top: 3px solid var(--accent-gold);
-        }
-        .lightbox-body h3 {
-            font-family: 'Roboto Slab', serif;
-            color: var(--primary-brown);
-            margin: 0 0 8px 0;
-            font-size: 1.25rem;
-        }
-        .lightbox-body p {
-            margin: 0 0 8px 0;
-            font-size: 0.94rem;
-            line-height: 1.5;
-            color: var(--ink-body);
-        }
-        .lightbox-body .lightbox-ingredients {
-            margin: 0;
-            font-size: 0.8rem;
-            color: var(--ink-muted);
-            font-style: italic;
-        }
+    .qty-select {
+        width: 75px;
+        height: 38px;
+        padding: 0 35px 0 10px;
+        border: 1px solid #ddd;
+        border-radius: 4px;
+        font-weight: bold;
+        font-family: 'Lato', sans-serif;
+        background-color: white;
+        cursor: pointer;
+        box-sizing: border-box;
+        margin: 0;
+        color: #333;
+        appearance: none;
+        -webkit-appearance: none;
+        -moz-appearance: none;
+        background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235d4037' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
+        background-repeat: no-repeat;
+        background-position: right 10px center;
+        background-size: 16px;
+    }
 
-        @media (max-width: 520px) {
-            .menu-section, .order-form { padding: 22px 18px; }
-            .item { flex-wrap: wrap; gap: 12px; }
-            .item-thumb-btn { width: 76px; height: 76px; }
-            .item-qty-wrap { width: 100%; display: flex; justify-content: flex-end; }
-        }
+    @media (max-width: 520px) {
+        .menu-section, .order-form { padding: 22px 18px; }
+        .item { flex-wrap: wrap; gap: 12px; }
+        .item-thumb-btn { width: 76px; height: 76px; }
+        .item-qty-wrap { width: 100%; display: flex; justify-content: flex-end; }
+    }
 
-        .premium-tag { 
-            display: inline-block; 
-            background: #fff5f5; 
-            color: var(--premium-color); 
-            font-size: 0.7rem; 
-            font-weight: bold; 
-            padding: 2px 6px; 
-            border: 1px solid #feb2b2; 
-            border-radius: 3px; 
-            margin-top: 5px;
-            text-transform: uppercase;
-        }
+    .premium-tag {
+        display: inline-block;
+        background: #fff5f5;
+        color: var(--premium-color);
+        font-size: 0.7rem;
+        font-weight: bold;
+        padding: 2px 6px;
+        border: 1px solid #feb2b2;
+        border-radius: 3px;
+        margin-top: 5px;
+        text-transform: uppercase;
+    }
 
-        .addon-section {
-            border-top: 4px solid var(--accent-gold);
-        }
-        .addon-subtitle {
-            margin: -6px 0 12px 0;
-            font-size: 0.88rem;
-            color: var(--ink-muted);
-        }
-        .addon-tag {
-            display: inline-block;
-            background: var(--cream-bg);
-            color: var(--primary-brown);
-            font-size: 0.72rem;
-            font-weight: bold;
-            padding: 2px 8px;
-            border: 1px solid var(--accent-gold);
-            border-radius: 3px;
-            margin-top: 6px;
-            text-transform: uppercase;
-            letter-spacing: 0.4px;
-        }
-        .addon-actions {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            flex-shrink: 0;
-        }
-        .addon-price {
-            font-weight: bold;
-            color: var(--primary-brown);
-            font-size: 1.05rem;
-            white-space: nowrap;
-        }
+    .addon-section { border-top: 4px solid var(--accent-gold); }
+    .addon-subtitle { margin: -6px 0 12px 0; font-size: 0.88rem; color: var(--ink-muted); }
+    .addon-tag {
+        display: inline-block;
+        background: var(--cream-bg);
+        color: var(--primary-brown);
+        font-size: 0.72rem;
+        font-weight: bold;
+        padding: 2px 8px;
+        border: 1px solid var(--accent-gold);
+        border-radius: 3px;
+        margin-top: 6px;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+    }
+    .addon-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .addon-price { font-weight: bold; color: var(--primary-brown); font-size: 1.05rem; white-space: nowrap; }
 
-        .order-form { 
-            background: var(--cream-bg); 
-            color: #333; 
-            padding: 35px; 
-            border-radius: 2px; 
-            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
-        }
+    .order-form {
+        background: var(--cream-bg);
+        color: #333;
+        padding: 35px;
+        border-radius: 2px;
+        box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+    }
 
-        #surcharge-notice { 
-            display: none; 
-            background: #fff5f5; 
-            border: 1px solid #feb2b2; 
-            padding: 15px; 
-            border-radius: 4px; 
-            color: var(--premium-color); 
-            margin-bottom: 20px; 
-            font-size: 0.9rem; 
-            line-height: 1.4;
-        }
+    #surcharge-notice {
+        display: none;
+        background: #fff5f5;
+        border: 1px solid #feb2b2;
+        padding: 15px;
+        border-radius: 4px;
+        color: var(--premium-color);
+        margin-bottom: 20px;
+        font-size: 0.9rem;
+        line-height: 1.4;
+    }
 
-        label { display: block; margin-bottom: 5px; font-weight: bold; font-size: 0.85rem; color: var(--primary-brown); }
-        
-        input[type="text"], input[type="email"], textarea { 
-            width: 100%; 
-            padding: 12px; 
-            margin-bottom: 15px; 
-            border: 1px solid #ccc; 
-            border-radius: 4px; 
-            box-sizing: border-box; 
-            font-family: 'Lato', sans-serif;
-            font-size: 1rem;
-        }
+    label { display: block; margin-bottom: 5px; font-weight: bold; font-size: 0.85rem; color: var(--primary-brown); }
 
-        /* Logistics Dropdown Spacing Fix */
-        select[name="logistics"], .logistics-area select {
-            width: 100%; 
-            padding: 12px 45px 12px 12px;
-            margin-bottom: 15px; 
-            border: 1px solid #ccc; 
-            border-radius: 4px; 
-            box-sizing: border-box; 
-            font-family: 'Lato', sans-serif;
-            background-color: white;
-            cursor: pointer;
-            appearance: none;
-            -webkit-appearance: none;
-            -moz-appearance: none;
-            background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235d4037' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
-            background-repeat: no-repeat;
-            background-position: right 15px center;
-            background-size: 18px;
-        }
+    input[type="text"], input[type="email"], textarea {
+        width: 100%;
+        padding: 12px;
+        margin-bottom: 15px;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+        box-sizing: border-box;
+        font-family: 'Lato', sans-serif;
+        font-size: 1rem;
+    }
 
-        button:not(.item-thumb-btn):not(.lightbox-close) { 
-            width: 100%; 
-            padding: 20px; 
-            background: var(--primary-brown); 
-            color: white; 
-            border: none; 
-            font-weight: bold; 
-            text-transform: uppercase; 
-            letter-spacing: 1px;
-            cursor: pointer; 
-            font-family: 'Roboto Slab', serif; 
-        }
+    select[name="logistics"], .logistics-area select {
+        width: 100%;
+        padding: 12px 45px 12px 12px;
+        margin-bottom: 15px;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+        box-sizing: border-box;
+        font-family: 'Lato', sans-serif;
+        background-color: white;
+        cursor: pointer;
+        appearance: none;
+        -webkit-appearance: none;
+        -moz-appearance: none;
+        background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235d4037' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
+        background-repeat: no-repeat;
+        background-position: right 15px center;
+        background-size: 18px;
+    }
 
-        .logistics-area {
-            background: #fff;
-            padding: 15px;
-            border-radius: 4px;
-            margin-bottom: 15px;
-            display: none;
-            border: 1px solid #eee;
-        }
-    </style>
-</head>
-<body>
+    button:not(.item-thumb-btn):not(.lightbox-close) {
+        width: 100%;
+        padding: 20px;
+        background: var(--primary-brown);
+        color: white;
+        border: none;
+        font-weight: bold;
+        text-transform: uppercase;
+        letter-spacing: 1px;
+        cursor: pointer;
+        font-family: 'Roboto Slab', serif;
+    }
+
+    .logistics-area {
+        background: #fff;
+        padding: 15px;
+        border-radius: 4px;
+        margin-bottom: 15px;
+        display: none;
+        border: 1px solid #eee;
+    }
+</style>
+{% endblock %}
+
+{% block body %}
     <div class="container">
         <header>
             <h1>VIP Portal</h1>
-            <p style="text-transform: uppercase; letter-spacing: 2px; font-size: 0.8rem;">Aiara Bakery • Weekly Subscribers</p>
+            <p style="text-transform: uppercase; letter-spacing: 2px; font-size: 0.8rem;">Aiara Bakery &bull; Weekly Subscribers</p>
         </header>
 
         <div class="bake-info">
             <small style="text-transform: uppercase; color: #888; font-weight: bold;">Upcoming Bake:</small><br>
-            <strong style="font-size: 1.3rem; font-family: 'Roboto Slab'; color: #222;">{{ details['Next Bake Date'] }}</strong>
+            <strong style="font-size: 1.3rem; font-family: 'Roboto Slab', serif; color: #222;">{{ details['Next Bake Date'] }}</strong>
         </div>
 
         <div class="menu-section">
@@ -400,20 +206,7 @@
             <p class="addon-subtitle">Your VIP subscription includes 1 loaf per week. Any additional loaves are billed at full retail price.</p>
             {% for item in items %}
             <div class="item">
-                {% if item.photo_url %}
-                <button type="button"
-                        class="item-thumb-btn"
-                        aria-label="View photo of {{ item['Item Name'] }}"
-                        data-photo="{{ item.photo_url }}"
-                        data-name="{{ item['Item Name'] }}"
-                        data-tasting="{{ item.tasting_notes }}"
-                        data-ingredients="{{ item['Description'] }}">
-                    <img src="{{ item.photo_url }}" alt="{{ item['Item Name'] }}" loading="lazy">
-                    <span class="thumb-zoom" aria-hidden="true">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                    </span>
-                </button>
-                {% endif %}
+                {% include "partials/_menu_item_photo.html" %}
                 <div class="item-details">
                     <strong class="item-name">{{ item['Item Name'] }}</strong>
                     {% if item.tasting_notes %}
@@ -423,7 +216,7 @@
                     <small class="ingredients-line">{% if item.tasting_notes %}<span class="ingredients-label">Ingredients:</span> {% endif %}{{ item['Description'] }}</small>
                     {% endif %}
                     {% if "Multi-grain" in item['Item Name'] %}
-                        <span class="premium-tag">+$4.00 Premium Upgrade</span>
+                        <span class="premium-tag">+${{ "%.2f"|format(multigrain_upgrade_fee) }} Premium Upgrade</span>
                     {% endif %}
                 </div>
                 <div class="item-qty-wrap">
@@ -443,20 +236,7 @@
             <p class="addon-subtitle">Optional one-off treats available at full retail price (not included in your monthly VIP subscription).</p>
             {% for item in addon_items %}
             <div class="item">
-                {% if item.photo_url %}
-                <button type="button"
-                        class="item-thumb-btn"
-                        aria-label="View photo of {{ item['Item Name'] }}"
-                        data-photo="{{ item.photo_url }}"
-                        data-name="{{ item['Item Name'] }}"
-                        data-tasting="{{ item.tasting_notes }}"
-                        data-ingredients="{{ item['Description'] }}">
-                    <img src="{{ item.photo_url }}" alt="{{ item['Item Name'] }}" loading="lazy">
-                    <span class="thumb-zoom" aria-hidden="true">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                    </span>
-                </button>
-                {% endif %}
+                {% include "partials/_menu_item_photo.html" %}
                 <div class="item-details">
                     <strong class="item-name">{{ item['Item Name'] }}</strong>
                     {% if item.tasting_notes %}
@@ -491,7 +271,7 @@
             <form action="/vip-submit" method="POST" id="vipForm">
                 <div style="display:none;" aria-hidden="true"><input type="text" name="website_url" tabindex="-1"></div>
                 <input type="hidden" name="order_summary" id="orderSummary">
-                
+
                 <label for="name">Name</label>
                 <input type="text" name="name" id="name" required placeholder="Full Name">
 
@@ -509,11 +289,10 @@
                     {% endif %}
                 </select>
 
-                <!-- Logistics Area Windows -->
                 {% for loc in pickup_locations %}
                 <div id="{{ loc['area_id'] }}" class="logistics-area">
                     <label>{{ loc['window_label'] }}</label>
-                    <select name="{{ loc['field_name'] }}">{% for w in details.get(loc['list_key'], []) %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
+                    <select name="{{ loc['field_name'] }}" disabled>{% for w in details.get(loc['list_key'], []) %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
                 </div>
                 {% endfor %}
                 {% if details.get('show_special_delivery') %}
@@ -522,193 +301,135 @@
                         <strong>{{ details['special_delivery_option'] }}:</strong> {{ details['special_delivery_note'] }}
                     </div>
                     <label for="deliveryAddress">Delivery Address *</label>
-                    <input type="text" id="deliveryAddress" name="delivery_address" placeholder="Street address, City, State, ZIP" autocomplete="street-address" style="margin-bottom: 0;">
+                    <input type="text" id="deliveryAddress" name="delivery_address" placeholder="Street address, City, State, ZIP" autocomplete="street-address" style="margin-bottom: 0;" disabled>
                 </div>
                 {% endif %}
 
                 <label for="notes">Notes</label>
                 <textarea name="notes" id="notes" rows="2" placeholder="Vacation holds, etc."></textarea>
-                
+
                 <button type="submit" id="submitBtn">Lock in my Order</button>
             </form>
         </div>
     </div>
 
-    <div id="photoLightbox" class="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle" aria-hidden="true">
-        <div class="lightbox-card">
-            <button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close photo">&times;</button>
-            <div class="lightbox-img-wrap">
-                <img id="lightboxImg" src="" alt="">
-            </div>
-            <div class="lightbox-body">
-                <h3 id="lightboxTitle"></h3>
-                <p id="lightboxTasting"></p>
-                <p id="lightboxIngredients" class="lightbox-ingredients"></p>
-            </div>
-        </div>
-    </div>
+    {% include "partials/_lightbox.html" %}
+{% endblock %}
 
-    <script>
-        (function setupPhotoLightbox() {
-            const box = document.getElementById('photoLightbox');
-            const img = document.getElementById('lightboxImg');
-            const title = document.getElementById('lightboxTitle');
-            const tasting = document.getElementById('lightboxTasting');
-            const ingredients = document.getElementById('lightboxIngredients');
-            const closeBtn = document.getElementById('lightboxClose');
-            if (!box) return;
+{% block scripts %}
+<script src="/static/bakery.js"></script>
+<script>
+    window.AiaraBakery.setupPhotoLightbox();
+    window.AiaraBakery.initSubmitReset('submitBtn', 'Lock in my Order');
 
-            function openBox(btn) {
-                img.src = btn.getAttribute('data-photo') || '';
-                img.alt = btn.getAttribute('data-name') || 'Artisan Sourdough Loaf';
-                title.textContent = btn.getAttribute('data-name') || '';
-                const notesText = (btn.getAttribute('data-tasting') || '').trim();
-                const ingText = (btn.getAttribute('data-ingredients') || '').trim();
-                tasting.textContent = notesText;
-                tasting.style.display = notesText ? 'block' : 'none';
-                ingredients.textContent = ingText ? ('Ingredients: ' + ingText) : '';
-                ingredients.style.display = ingText ? 'block' : 'none';
-                box.classList.add('open');
-                box.setAttribute('aria-hidden', 'false');
-                document.body.style.overflow = 'hidden';
-            }
+    const SPECIAL_DELIVERY_OPTION = {{ (details.get('special_delivery_option') or '') | tojson }};
+    const SPECIAL_DELIVERY_FEE = Number({{ details.get('special_delivery_fee', 0.0) | tojson }}) || 0;
+    const MULTIGRAIN_UPGRADE_FEE = Number({{ multigrain_upgrade_fee | tojson }}) || 4;
+    const PICKUP_AREA_MAP = {
+        {% for loc in pickup_locations %}
+        {{ loc['option'] | tojson }}: {{ loc['area_id'] | tojson }},
+        {% endfor %}
+    };
+    const qtySelects = document.querySelectorAll('.qty-select');
+    const notice = document.getElementById('surcharge-notice');
 
-            function closeBox() {
-                box.classList.remove('open');
-                box.setAttribute('aria-hidden', 'true');
-                document.body.style.overflow = '';
-            }
+    function isSpecialDeliverySelected() {
+        const sel = document.getElementById('logistics');
+        return Boolean(sel && SPECIAL_DELIVERY_OPTION && sel.value === SPECIAL_DELIVERY_OPTION);
+    }
 
-            document.querySelectorAll('.item-thumb-btn').forEach(btn => {
-                btn.addEventListener('click', () => openBox(btn));
-            });
-            closeBtn.addEventListener('click', closeBox);
-            box.addEventListener('click', (e) => { if (e.target === box) closeBox(); });
-            document.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape' && box.classList.contains('open')) closeBox();
-            });
-        })();
+    function computeExtraDue() {
+        let upgradeTotal = 0;
+        let extraLoafTotal = 0;
+        let addonTotal = 0;
+        const loafUnits = [];
 
-        const SPECIAL_DELIVERY_OPTION = {{ (details.get('special_delivery_option') or '') | tojson }};
-        const SPECIAL_DELIVERY_FEE = Number({{ details.get('special_delivery_fee', 5.0) | tojson }}) || 0;
-        const qtySelects = document.querySelectorAll('.qty-select');
-        const notice = document.getElementById('surcharge-notice');
-
-        function isSpecialDeliverySelected() {
-            const sel = document.getElementById('logistics');
-            return Boolean(sel && SPECIAL_DELIVERY_OPTION && sel.value === SPECIAL_DELIVERY_OPTION);
-        }
-
-        function computeExtraDue() {
-            let upgradeTotal = 0;
-            let extraLoafTotal = 0;
-            let addonTotal = 0;
-            const loafUnits = [];
-
-            qtySelects.forEach(s => {
-                const qty = parseInt(s.value) || 0;
-                if (qty <= 0) return;
-                const price = parseFloat(String(s.getAttribute('data-price') || '0').replace(/[$,]/g, '')) || 0;
-                const name = s.getAttribute('data-name') || '';
-                if (s.getAttribute('data-addon') === '1') {
-                    addonTotal += qty * price;
-                } else {
-                    const isMg = name.toLowerCase().includes('multi-grain');
-                    const savings = price - (isMg ? 4 : 0);
-                    for (let i = 0; i < qty; i++) {
-                        loafUnits.push({ name, price, isMg, savings });
-                    }
-                }
-            });
-
-            if (loafUnits.length > 0) {
-                let bestIdx = 0;
-                for (let i = 1; i < loafUnits.length; i++) {
-                    if (loafUnits[i].savings > loafUnits[bestIdx].savings) bestIdx = i;
-                }
-                if (loafUnits[bestIdx].isMg) upgradeTotal += 4;
-                for (let i = 0; i < loafUnits.length; i++) {
-                    if (i !== bestIdx) extraLoafTotal += loafUnits[i].price;
+        qtySelects.forEach(s => {
+            const qty = parseInt(s.value) || 0;
+            if (qty <= 0) return;
+            const price = parseFloat(String(s.getAttribute('data-price') || '0').replace(/[$,]/g, '')) || 0;
+            const name = s.getAttribute('data-name') || '';
+            if (s.getAttribute('data-addon') === '1') {
+                addonTotal += qty * price;
+            } else {
+                const isMg = name.toLowerCase().includes('multi-grain');
+                const savings = price - (isMg ? MULTIGRAIN_UPGRADE_FEE : 0);
+                for (let i = 0; i < qty; i++) {
+                    loafUnits.push({ name, price, isMg, savings });
                 }
             }
-
-            const deliveryFee = isSpecialDeliverySelected() ? SPECIAL_DELIVERY_FEE : 0;
-            const totalDue = Math.round((upgradeTotal + extraLoafTotal + addonTotal + deliveryFee) * 100) / 100;
-            return { upgradeTotal, extraLoafTotal, addonTotal, deliveryFee, totalDue };
-        }
-
-        function updateExtraNotice() {
-            const { upgradeTotal, extraLoafTotal, addonTotal, deliveryFee, totalDue } = computeExtraDue();
-            if (totalDue <= 0) {
-                notice.style.display = 'none';
-                notice.innerHTML = '';
-                return;
-            }
-            const parts = [];
-            if (upgradeTotal > 0) parts.push('<strong>$' + upgradeTotal.toFixed(2) + '</strong> Multi-grain upgrade');
-            if (extraLoafTotal > 0) parts.push('<strong>$' + extraLoafTotal.toFixed(2) + '</strong> extra loaf(s) (1 loaf included in VIP; additional loaves billed at retail)');
-            if (addonTotal > 0) parts.push('<strong>$' + addonTotal.toFixed(2) + '</strong> Holiday Add-on (full price, not included in subscription)');
-            if (deliveryFee > 0) parts.push('<strong>$' + deliveryFee.toFixed(2) + '</strong> delivery fee');
-            notice.innerHTML =
-                '<strong>Additional Payment Due: $' + totalDue.toFixed(2) + '</strong><br>' +
-                parts.join(' + ') + '. Please Venmo <strong>$' + totalDue.toFixed(2) + '</strong> to <strong>@aiarabakery</strong> (or Zelle <strong>{{ zelle_email }}</strong>).';
-            notice.style.display = 'block';
-        }
-
-        qtySelects.forEach(select => {
-            select.addEventListener('change', updateExtraNotice);
         });
 
-        const PICKUP_AREA_MAP = {
-            {% for loc in pickup_locations %}
-            {{ loc['option'] | tojson }}: {{ loc['area_id'] | tojson }},
-            {% endfor %}
-        };
-
-        function toggleLogistics() {
-            const val = document.getElementById('logistics').value;
-            document.querySelectorAll('.logistics-area').forEach(el => el.style.display = 'none');
-            const deliveryInput = document.getElementById('deliveryAddress');
-            if (deliveryInput) deliveryInput.required = false;
-            const targetAreaId = PICKUP_AREA_MAP[val];
-            if (targetAreaId) {
-                const targetEl = document.getElementById(targetAreaId);
-                if (targetEl) targetEl.style.display = 'block';
+        if (loafUnits.length > 0) {
+            let bestIdx = 0;
+            for (let i = 1; i < loafUnits.length; i++) {
+                if (loafUnits[i].savings > loafUnits[bestIdx].savings) bestIdx = i;
             }
-            if (SPECIAL_DELIVERY_OPTION && val === SPECIAL_DELIVERY_OPTION) {
-                const deliveryArea = document.getElementById('deliveryArea');
-                if (deliveryArea) deliveryArea.style.display = 'block';
-                if (deliveryInput) deliveryInput.required = true;
+            if (loafUnits[bestIdx].isMg) upgradeTotal += MULTIGRAIN_UPGRADE_FEE;
+            for (let i = 0; i < loafUnits.length; i++) {
+                if (i !== bestIdx) extraLoafTotal += loafUnits[i].price;
             }
-            updateExtraNotice();
         }
 
-        document.getElementById('vipForm').onsubmit = function() {
-            let summary = [];
-            qtySelects.forEach(s => {
-                let qty = parseInt(s.value) || 0;
-                if (qty > 0) {
-                    summary.push(qty + "x " + s.getAttribute('data-name'));
-                }
-            });
-            if (summary.length === 0) { alert("Please select at least one item!"); return false; }
-            if (isSpecialDeliverySelected()) {
-                const addr = document.getElementById('deliveryAddress');
-                if (!addr || !addr.value.trim()) {
-                    alert("Please enter your delivery address!");
-                    if (addr) addr.focus();
-                    return false;
-                }
+        const deliveryFee = isSpecialDeliverySelected() ? SPECIAL_DELIVERY_FEE : 0;
+        const totalDue = Math.round((upgradeTotal + extraLoafTotal + addonTotal + deliveryFee) * 100) / 100;
+        return { upgradeTotal, extraLoafTotal, addonTotal, deliveryFee, totalDue };
+    }
+
+    function updateExtraNotice() {
+        const { upgradeTotal, extraLoafTotal, addonTotal, deliveryFee, totalDue } = computeExtraDue();
+        if (totalDue <= 0) {
+            notice.style.display = 'none';
+            notice.innerHTML = '';
+            return;
+        }
+        const parts = [];
+        if (upgradeTotal > 0) parts.push('<strong>$' + upgradeTotal.toFixed(2) + '</strong> Multi-grain upgrade');
+        if (extraLoafTotal > 0) parts.push('<strong>$' + extraLoafTotal.toFixed(2) + '</strong> extra loaf(s) (1 loaf included in VIP; additional loaves billed at retail)');
+        if (addonTotal > 0) parts.push('<strong>$' + addonTotal.toFixed(2) + '</strong> Holiday Add-on (full price, not included in subscription)');
+        if (deliveryFee > 0) parts.push('<strong>$' + deliveryFee.toFixed(2) + '</strong> delivery fee');
+        notice.innerHTML =
+            '<strong>Additional Payment Due: $' + totalDue.toFixed(2) + '</strong><br>' +
+            parts.join(' + ') + '. Please Venmo <strong>$' + totalDue.toFixed(2) + '</strong> to <strong>{{ venmo_handle }}</strong> (or Zelle <strong>{{ zelle_email }}</strong>).';
+        notice.style.display = 'block';
+    }
+
+    qtySelects.forEach(select => {
+        select.addEventListener('change', updateExtraNotice);
+    });
+
+    function toggleLogistics() {
+        const sel = document.getElementById('logistics');
+        const val = sel ? sel.value : '';
+        window.AiaraBakery.togglePickupAreas(val, PICKUP_AREA_MAP, SPECIAL_DELIVERY_OPTION);
+        updateExtraNotice();
+    }
+
+    document.getElementById('vipForm').onsubmit = function() {
+        let summary = [];
+        qtySelects.forEach(s => {
+            let qty = parseInt(s.value) || 0;
+            if (qty > 0) {
+                summary.push(qty + "x " + s.getAttribute('data-name'));
             }
-            const { totalDue } = computeExtraDue();
-            if (totalDue > 0 && !confirm("Additional payment of $" + totalDue.toFixed(2) + " is due via Venmo (@aiarabakery) or Zelle ({{ zelle_email }}). Continue?")) {
+        });
+        if (summary.length === 0) { alert("Please select at least one item!"); return false; }
+        if (isSpecialDeliverySelected()) {
+            const addr = document.getElementById('deliveryAddress');
+            if (!addr || !addr.value.trim()) {
+                alert("Please enter your delivery address!");
+                if (addr) addr.focus();
                 return false;
             }
-            document.getElementById('orderSummary').value = summary.join(", ");
-            document.getElementById('submitBtn').disabled = true;
-            document.getElementById('submitBtn').innerText = "Processing...";
-            return true;
-        };
-    </script>
-</body>
-</html>
+        }
+        const { totalDue } = computeExtraDue();
+        if (totalDue > 0 && !confirm("Additional payment of $" + totalDue.toFixed(2) + " is due via Venmo ({{ venmo_handle }}) or Zelle ({{ zelle_email }}). Continue?")) {
+            return false;
+        }
+        document.getElementById('orderSummary').value = summary.join(", ");
+        document.getElementById('submitBtn').disabled = true;
+        document.getElementById('submitBtn').innerText = "Processing...";
+        return true;
+    };
+</script>
+{% endblock %}

@@ -1,25 +1,12 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{ title }} | Aiara Bakery</title>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:ital,wght@0,400;0,700;1,700&family=Lato:wght@400;700&display=swap" rel="stylesheet">
+{% extends "base.html" %}
+{% block title %}{{ title }} | Aiara Bakery{% endblock %}
+
+{% block styles %}
     <style>
-        :root {
-            --primary-brown: #5d4037;
-            --accent-gold: #d4a373;
-            --cream-bg: #fdfaf5;
-            --ink-body: #3b312b;
-            --ink-muted: #7a7068;
-        }
         body {
-            margin: 0;
             padding: 20px;
-            font-family: 'Lato', sans-serif;
             background-color: var(--primary-brown);
             color: var(--ink-body);
-            min-height: 100vh;
             box-sizing: border-box;
             display: flex;
             align-items: center;
@@ -78,8 +65,9 @@
             color: var(--ink-muted);
         }
     </style>
-</head>
-<body>
+{% endblock %}
+
+{% block body %}
     <div class="card">
         <div class="brand">Aiara Bakery</div>
         <h1>{{ title }}</h1>
@@ -87,5 +75,4 @@
         <a href="{{ back_url }}" class="btn">{{ back_label }}</a>
         <p class="support">Questions? Email <strong>{{ support_email }}</strong></p>
     </div>
-</body>
-</html>
+{% endblock %}

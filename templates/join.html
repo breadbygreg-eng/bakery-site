@@ -1,40 +1,28 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Join the List | Aiara Bakery</title>
-    <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&family=Playfair+Display:ital,wght@1,700&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --primary-brown: #5d4037;
-            --accent-gold: #d4a373;
-        }
+{% extends "base.html" %}
+{% block title %}Join the List | Aiara Bakery{% endblock %}
 
-        body { 
-            margin: 0; 
-            padding: 0;
-            font-family: 'Lato', sans-serif; 
+{% block styles %}
+    <style>
+        body {
             background: radial-gradient(circle at center, #4e342e 0%, #211512 100%);
             color: white;
-            min-height: 100vh;
             display: flex;
             flex-direction: column;
             align-items: center;
         }
 
-        .container { 
+        .container {
             width: 100%;
-            max-width: 450px; 
-            padding: 40px 20px; 
+            max-width: 450px;
+            padding: 40px 20px;
             box-sizing: border-box;
             text-align: center;
         }
 
         header { margin-bottom: 30px; }
-        header h1 { 
-            font-family: 'Playfair Display', serif; 
-            font-size: 2.8rem; 
+        header h1 {
+            font-family: 'Roboto Slab', serif;
+            font-size: 2.8rem;
             margin: 0;
             font-style: italic;
             color: var(--accent-gold);
@@ -57,7 +45,7 @@
         }
 
         .signup-card h2 {
-            font-family: 'Playfair Display', serif;
+            font-family: 'Roboto Slab', serif;
             font-size: 1.8rem;
             margin-top: 0;
             color: var(--primary-brown);
@@ -101,6 +89,7 @@
         }
 
         .footer-link {
+            display: inline-block;
             margin-top: 30px;
             color: rgba(255,255,255,0.6);
             text-decoration: none;
@@ -114,8 +103,9 @@
         /* Honeypot */
         .hidden { display: none !important; }
     </style>
-</head>
-<body>
+{% endblock %}
+
+{% block body %}
     <div class="container">
         <header>
             <h1>Aiara Bakery</h1>
@@ -139,5 +129,4 @@
 
         <a href="/" class="footer-link">Visit the full website</a>
     </div>
-</body>
-</html>
+{% endblock %}

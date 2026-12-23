@@ -1,0 +1,14 @@
+{% if (logistics is defined and logistics) or (logistics_details is defined and logistics_details and logistics_details != 'N/A') or (notes is defined and notes) %}
+<div class="details">
+    <h3>{{ 'Your Delivery Details' if is_delivery is defined and is_delivery else 'Your Pickup Details' }}</h3>
+    {% if logistics is defined and logistics %}
+    <p><strong>{{ 'Delivery Option:' if is_delivery is defined and is_delivery else 'Pickup Option:' }}</strong> {{ logistics }}</p>
+    {% endif %}
+    {% if logistics_details is defined and logistics_details and logistics_details != 'N/A' %}
+    <p><strong>{{ 'Delivery Address:' if is_delivery is defined and is_delivery else 'Window:' }}</strong> {{ logistics_details }}</p>
+    {% endif %}
+    {% if notes is defined and notes %}
+    <p class="order-notes"><strong>Your Notes:</strong> {{ notes }}</p>
+    {% endif %}
+</div>
+{% endif %}
