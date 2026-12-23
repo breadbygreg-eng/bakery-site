@@ -486,39 +486,21 @@
 
                     <select name="logistics" id="logistics" required onchange="toggleLogistics()">
                         <option value="" disabled selected>Select Pickup / Delivery Option...</option>
-                        <option value="Clarksburg Resident (Pickup)">Clarksburg Resident (Pickup)</option>
-                        <option value="Washington, DC 29th St NW">Washington, DC 29th St NW</option>
-                        <option value="WWS (Pickup)">WWS (Pickup)</option>
-                        <option value="8001 Woodmont (Front desk delivery)">8001 Woodmont (Front desk delivery)</option>
+                        {% for loc in pickup_locations %}
+                        <option value="{{ loc['option'] }}">{{ loc['option'] }}</option>
+                        {% endfor %}
                         {% if details.get('show_special_delivery') %}
                         <option value="{{ details['special_delivery_option'] }}">{{ details['special_delivery_option'] }}</option>
                         {% endif %}
                     </select>
 
                     {% if details['Store Status'] != 'Pre-Order' %}
-                    <!-- Clarksburg -->
-                    <div id="pickupArea" style="display:none; margin-bottom: 15px; background: #fff; padding: 10px; border-radius: 4px;">
-                        <label>Clarksburg Window</label>
-                        <select name="pickup_window">{% for w in details['window_list'] %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
+                    {% for loc in pickup_locations %}
+                    <div id="{{ loc['area_id'] }}" class="pickup-window-area" style="display:none; margin-bottom: 15px; background: #fff; padding: 10px; border-radius: 4px;">
+                        <label>{{ loc['window_label'] }}</label>
+                        <select name="{{ loc['field_name'] }}">{% for w in details.get(loc['list_key'], []) %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
                     </div>
-
-                    <!-- Washington DC -->
-                    <div id="dcArea" style="display:none; margin-bottom: 15px; background: #fff; padding: 10px; border-radius: 4px;">
-                        <label>DC Window</label>
-                        <select name="dc_pickup_window">{% for w in details['dc_window_list'] %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
-                    </div>
-
-                    <!-- WWS -->
-                    <div id="schoolArea" style="display:none; margin-bottom: 15px; background: #fff; padding: 10px; border-radius: 4px;">
-                        <label>WWS Window</label>
-                        <select name="wws_pickup_window">{% for w in details['wws_window_list'] %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
-                    </div>
-
-                    <!-- Woodmont -->
-                    <div id="woodmontArea" style="display:none; margin-bottom: 15px; background: #fff; padding: 10px; border-radius: 4px;">
-                        <label>Woodmont Window</label>
-                        <select name="woodmont_window">{% for w in details['woodmont_window_list'] %}<option value="{{ w }}">{{ w }}</option>{% endfor %}</select>
-                    </div>
+                    {% endfor %}
                     {% endif %}
 
                     {% if details.get('show_special_delivery') %}
@@ -665,28 +647,31 @@
             bar.style.display = 'block';
         }
 
+        const PICKUP_AREA_MAP = {
+            {% for loc in pickup_locations %}
+            {{ loc['option'] | tojson }}: {{ loc['area_id'] | tojson }},
+            {% endfor %}
+        };
+
         function toggleLogistics() {
             const val = document.getElementById('logistics').value;
-            const pickupArea = document.getElementById('pickupArea');
-            const dcArea = document.getElementById('dcArea');
-            const schoolArea = document.getElementById('schoolArea');
-            const woodmontArea = document.getElementById('woodmontArea');
-            
+
             // First, hide all areas
-            if (pickupArea) pickupArea.style.display = 'none';
-            if (dcArea) dcArea.style.display = 'none';
-            if (schoolArea) schoolArea.style.display = 'none';
-            if (woodmontArea) woodmontArea.style.display = 'none';
+            Object.values(PICKUP_AREA_MAP).forEach(areaId => {
+                const el = document.getElementById(areaId);
+                if (el) el.style.display = 'none';
+            });
             const deliveryArea = document.getElementById('deliveryArea');
             const deliveryInput = document.getElementById('deliveryAddress');
             if (deliveryArea) deliveryArea.style.display = 'none';
             if (deliveryInput) deliveryInput.required = false;
 
             // Show the relevant one
-            if (val === 'Clarksburg Resident (Pickup)' && pickupArea) pickupArea.style.display = 'block';
-            if (val === 'Washington, DC 29th St NW' && dcArea) dcArea.style.display = 'block';
-            if (val === 'WWS (Pickup)' && schoolArea) schoolArea.style.display = 'block';
-            if (val === '8001 Woodmont (Front desk delivery)' && woodmontArea) woodmontArea.style.display = 'block';
+            const targetAreaId = PICKUP_AREA_MAP[val];
+            if (targetAreaId) {
+                const targetEl = document.getElementById(targetAreaId);
+                if (targetEl) targetEl.style.display = 'block';
+            }
             if (SPECIAL_DELIVERY_OPTION && val === SPECIAL_DELIVERY_OPTION && deliveryArea) {
                 deliveryArea.style.display = 'block';
                 if (deliveryInput) deliveryInput.required = true;

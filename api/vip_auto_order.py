@@ -22,20 +22,16 @@ VIP Bread Subscriber "Last Loaf" Tracker & 1-Hour Post-Deadline Auto-Order Engin
 
 from datetime import datetime, timedelta
 from html import escape
-from zoneinfo import ZoneInfo
+import os
 import re
+import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bakery_config as cfg
 import weekly_automation as wa
 
-NY_TZ = ZoneInfo("America/New_York")
-
-# Maps Logistics option name -> Settings tab key for THIS week's pickup/delivery window
-LOGISTICS_SETTING_KEYS = {
-    "Clarksburg Resident (Pickup)": "Pickup Windows",
-    "Washington, DC 29th St NW": "DC Pickup Windows",
-    "WWS (Pickup)": "WWS (Pickup) Info",
-    "8001 Woodmont (Front desk delivery)": "8001 Woodmont (Front desk delivery)",
-}
+NY_TZ = cfg.NY_TZ
+LOGISTICS_SETTING_KEYS = cfg.LOGISTICS_SETTING_KEYS
 
 COL_LAST_LOAF = "Last Loaf"
 COL_LAST_DELIVERY = "Last Delivery"
@@ -198,11 +194,12 @@ def ensure_columns(ws, column_names):
     return header_map
 
 
-def normalize_single_vip_loaf(summary):
+def normalize_single_vip_loaf(summary, addon_names=None):
     """
     Normalize a VIP order summary down to a single subscription loaf (`1x <Loaf Name>`):
     - Strips trailing '([SIZE UNKNOWN])' artifacts.
-    - Excludes non-subscription seasonal add-ons (e.g., holiday cookies).
+    - Excludes non-subscription add-ons (driven by Menu VIP='Add-on' names when supplied,
+      with a safe 'cookie' fallback when called without Menu context).
     - Keeps only the first bread loaf and caps quantity at 1x (so ordering 2x one week
       never causes 2x to be auto-ordered in future weeks).
     """
@@ -214,23 +211,31 @@ def normalize_single_vip_loaf(summary):
     else:
         parts = [p.strip() for p in cleaned.split(",") if p.strip()]
 
-    loaf_parts = [p for p in parts if "cookie" not in p.lower()]
+    addon_lookup = {str(n).strip().lower() for n in (addon_names or []) if str(n).strip()}
+
+    def _is_addon_part(part):
+        item_name = cfg.clean_item_name(part).lower()
+        if item_name in addon_lookup:
+            return True
+        if any(addon in item_name for addon in addon_lookup):
+            return True
+        return "cookie" in item_name
+
+    loaf_parts = [p for p in parts if not _is_addon_part(p)]
     if not loaf_parts:
         return ""
 
-    first = loaf_parts[0]
-    m = re.match(r"^\d+\s*x\s+(.+)$", first, re.IGNORECASE)
-    loaf_name = m.group(1).strip() if m else first
+    loaf_name = cfg.clean_item_name(loaf_parts[0])
     return f"1x {loaf_name}" if loaf_name else ""
 
 
-def record_vip_last_order(sheet, email, loaf_summary, logistics_choice):
+def record_vip_last_order(sheet, email, loaf_summary, logistics_choice, addon_names=None):
     """
     Update `Last Loaf` and `Last Delivery` on `Bread Subscriptions` for `email`.
     Called immediately when a VIP submits an order via /vip-submit.
     """
     target_email = (email or "").strip().lower()
-    clean_loaf = normalize_single_vip_loaf(loaf_summary)
+    clean_loaf = normalize_single_vip_loaf(loaf_summary, addon_names=addon_names)
     clean_delivery = (logistics_choice or "").strip()
     if not target_email or not clean_loaf:
         return False
@@ -481,7 +486,7 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
     if not bake_dt:
         return {"action": "error", "reason": f"Could not parse Next Bake Date '{next_bake_raw}'"}
 
-    deadline_dt = (bake_dt - timedelta(days=2)).replace(hour=20, minute=0, second=0, microsecond=0)
+    deadline_dt, _ = cfg.compute_bake_deadline(bake_dt)
     auto_order_at = deadline_dt + timedelta(hours=1)
     # Tight 3-hour window on deadline night ONLY (e.g. 9:00 PM - 12:00 AM ET) so it can never fire a day late
     auto_order_window_end = auto_order_at + timedelta(hours=3)
@@ -529,12 +534,18 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
         return {"action": "aborted", "reason": reason}
 
     active_menu_names = []
+    addon_menu_names = []
     try:
         menu_records = sheet.worksheet("Menu").get_all_records()
         active_menu_names = [
             str(m.get("Item Name", "")).strip()
             for m in menu_records
             if str(m.get("Status", "")).strip() == "Active"
+        ]
+        addon_menu_names = [
+            str(m.get("Item Name", "")).strip()
+            for m in menu_records
+            if cfg.is_vip_addon_item(m) and str(m.get("Item Name", "")).strip()
         ]
     except Exception:
         pass
@@ -561,7 +572,7 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
 
         # Backfill/refresh Last Loaf & Last Delivery from Orders if missing (always capped to 1x single loaf!)
         raw_last_loaf = str(sub.get(COL_LAST_LOAF, "")).strip()
-        last_loaf = normalize_single_vip_loaf(raw_last_loaf)
+        last_loaf = normalize_single_vip_loaf(raw_last_loaf, addon_names=addon_menu_names)
         if last_loaf and raw_last_loaf and last_loaf != raw_last_loaf:
             if not dry_run and COL_LAST_LOAF in header_map:
                 subs_ws.update_cell(row_idx, header_map[COL_LAST_LOAF], last_loaf)
@@ -572,7 +583,7 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
             latest_order = find_latest_order_for_email(normalized_orders, email)
             if latest_order:
                 if not last_loaf and latest_order["loaf"]:
-                    last_loaf = normalize_single_vip_loaf(latest_order["loaf"])
+                    last_loaf = normalize_single_vip_loaf(latest_order["loaf"], addon_names=addon_menu_names)
                     if last_loaf and not dry_run and COL_LAST_LOAF in header_map:
                         subs_ws.update_cell(row_idx, header_map[COL_LAST_LOAF], last_loaf)
                 if not last_delivery and latest_order["logistics"] in LOGISTICS_SETTING_KEYS:
@@ -600,8 +611,8 @@ def run_vip_auto_order(sheet, send_vip_email_fn, now_ny=None, force=False, dry_r
 
         loaf_size = str(sub.get("Size", "")).strip()
         sheet_summary = f"{last_loaf} ({loaf_size})" if loaf_size and f"({loaf_size})" not in last_loaf else last_loaf
-        has_mg = "multi-grain" in last_loaf.lower()
-        payment_status = "Paid (Pending $4)" if has_mg else "Paid"
+        has_mg = cfg.has_multigrain_upgrade(last_loaf)
+        payment_status = f"Paid (Pending ${int(cfg.MULTIGRAIN_UPGRADE_FEE)})" if has_mg else "Paid"
 
         if not check_menu_availability(last_loaf, active_menu_names):
             warnings.append(

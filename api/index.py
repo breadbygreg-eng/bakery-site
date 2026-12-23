@@ -17,6 +17,7 @@ import gspread
 from google.oauth2.service_account import Credentials
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bakery_config as bakery_cfg
 import weekly_automation
 import vip_auto_order
 
@@ -24,12 +25,12 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 app = Flask(__name__, template_folder='../templates', static_folder=STATIC_DIR, static_url_path='/static')
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 86400
 
-# --- SHARED BRAND & PAYMENT CONSTANTS ---
-ZELLE_EMAIL = weekly_automation.ZELLE_EMAIL
-SUPPORT_EMAIL = weekly_automation.OWNER_EMAIL
-CLUB_NAME = weekly_automation.CLUB_NAME
-VENMO_HANDLE = "@aiarabakery"
-VENMO_URL = weekly_automation.VENMO_URL
+# --- SHARED BRAND & PAYMENT CONSTANTS (from bakery_config) ---
+ZELLE_EMAIL = bakery_cfg.ZELLE_EMAIL
+SUPPORT_EMAIL = bakery_cfg.SUPPORT_EMAIL
+CLUB_NAME = bakery_cfg.CLUB_NAME
+VENMO_HANDLE = bakery_cfg.VENMO_HANDLE
+VENMO_URL = bakery_cfg.VENMO_URL
 
 
 @app.context_processor
@@ -40,6 +41,9 @@ def inject_brand_constants():
         "club_name": CLUB_NAME,
         "venmo_handle": VENMO_HANDLE,
         "venmo_url": VENMO_URL,
+        "pickup_locations": bakery_cfg.PICKUP_LOCATIONS,
+        "multigrain_upgrade_fee": bakery_cfg.MULTIGRAIN_UPGRADE_FEE,
+        "vip_monthly_price": bakery_cfg.VIP_MONTHLY_PRICE,
     }
 
 
@@ -58,7 +62,7 @@ def _render_error(title, message, status_code=400, back_url="/", back_label="Bac
 # --- CONFIGURABLE DELIVERY OPTION (Settings-driven; dormant automatically after Delivery Expires) ---
 SPECIAL_DELIVERY_OPTION = "Delivery - Wednesday 12/23 (+$5)"
 SPECIAL_DELIVERY_FEE = 5.00
-SPECIAL_DELIVERY_EXPIRES_AT = datetime(2026, 12, 22, 0, 0, 0, tzinfo=ZoneInfo("America/New_York"))
+SPECIAL_DELIVERY_EXPIRES_AT = datetime(2026, 12, 22, 0, 0, 0, tzinfo=bakery_cfg.NY_TZ)
 DEFAULT_DELIVERY_NOTE = (
     "Delivery is available within 10 miles of Washington Waldorf School or Clarksburg, MD "
     "— either way it is a flat $5.00 added to your order."
@@ -77,16 +81,8 @@ def format_vip_delivery_label(option_label):
 
 def _parse_delivery_expiry(expires_raw):
     """Parse an inclusive end date (MM/DD/YYYY, MM/DD/YY, or YYYY-MM-DD) into an exclusive next-midnight ET datetime."""
-    cleaned = str(expires_raw or "").strip()
-    if not cleaned:
-        return None
-    for fmt in ("%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d"):
-        try:
-            dt = datetime.strptime(cleaned, fmt).replace(tzinfo=ZoneInfo("America/New_York"))
-            return dt + timedelta(days=1)
-        except ValueError:
-            continue
-    return None
+    dt = bakery_cfg.parse_sheet_date(expires_raw)
+    return (dt + timedelta(days=1)) if dt else None
 
 
 def get_delivery_config(settings=None, now_ny=None):
@@ -192,12 +188,9 @@ def apply_special_delivery_context(settings, now_ny=None, is_vip=False):
     return settings
 
 
-# --- LOGISTICS MAPPING ---
+# --- LOGISTICS MAPPING (derived from bakery_config.PICKUP_LOCATIONS) ---
 LOGISTICS_MAP = {
-    'Clarksburg Resident (Pickup)': 'pickup_window',
-    'Washington, DC 29th St NW': 'dc_pickup_window',
-    'WWS (Pickup)': 'wws_pickup_window',
-    '8001 Woodmont (Front desk delivery)': 'woodmont_window',
+    **bakery_cfg.LOGISTICS_FIELD_MAP,
     SPECIAL_DELIVERY_OPTION: 'delivery_address',
 }
 
@@ -270,20 +263,11 @@ def get_settings_dict(sheet=None):
 
 def _parse_bake_dates(settings_dict):
     bake_date_str = str(settings_dict.get('Next Bake Date', '01/01/2099')).strip()
-    bake_date_dt = None
-    for fmt in ["%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d"]:
-        try:
-            bake_date_dt = datetime.strptime(bake_date_str, fmt).replace(tzinfo=ZoneInfo('America/New_York'))
-            break
-        except ValueError:
-            continue
-
+    bake_date_dt = bakery_cfg.parse_sheet_date(bake_date_str)
     if not bake_date_dt:
-        bake_date_dt = datetime.now(ZoneInfo('America/New_York')) + timedelta(days=7)
-
-    deadline_dt = bake_date_dt - timedelta(days=2)
-    deadline_dt = deadline_dt.replace(hour=20, minute=0)
-    return bake_date_dt, deadline_dt, f"{deadline_dt.strftime('%B')} {deadline_dt.day} at 8:00 PM"
+        bake_date_dt = datetime.now(bakery_cfg.NY_TZ) + timedelta(days=7)
+    deadline_dt, deadline_text = bakery_cfg.compute_bake_deadline(bake_date_dt)
+    return bake_date_dt, deadline_dt, deadline_text
 
 
 def get_bake_settings(settings_dict=None, sheet=None):
@@ -295,7 +279,7 @@ def get_bake_settings(settings_dict=None, sheet=None):
         return _parse_bake_dates(settings_dict)
     except Exception as e:
         print(f"Settings Error: {e}")
-        future = datetime.now(ZoneInfo('America/New_York')) + timedelta(days=2)
+        future = datetime.now(bakery_cfg.NY_TZ) + timedelta(days=2)
         return future, future, "Prior to Bake"
 
 def parse_order_items(order_summary):
@@ -326,19 +310,16 @@ def parse_order_items(order_summary):
 
 def has_multigrain_upgrade(order_summary):
     """Return True when the selection includes a Multi-grain upgrade item."""
-    return "multi-grain" in (order_summary or "").lower()
+    return bakery_cfg.has_multigrain_upgrade(order_summary)
 
-VIP_ADDON_VALUES = {"add-on", "addon", "special", "extra"}
+VIP_ADDON_VALUES = set(bakery_cfg.VIP_ADDON_VALUES)
 
 def is_vip_addon_item(item):
     """Return True when a Menu row is a full-price VIP Add-on (not included in subscription)."""
-    return str(item.get("VIP", "")).strip().lower() in VIP_ADDON_VALUES
+    return bakery_cfg.is_vip_addon_item(item)
 
 def _parse_float_price(value):
-    try:
-        return float(str(value or "0").replace("$", "").replace(",", "").strip())
-    except (ValueError, TypeError):
-        return 0.0
+    return bakery_cfg.parse_price(value)
 
 def calculate_vip_order_pricing(order_summary, menu_items, delivery_fee=0.0):
     """
@@ -850,13 +831,7 @@ def calculate_regular_order_total(order_summary, menu_items, fallback_total="0.0
 
 def format_currency(value, default="0.00"):
     """Format a currency amount safely to two decimal places."""
-    if value is None:
-        return default
-    cleaned = str(value).strip().lstrip("$")
-    try:
-        return f"{float(cleaned):.2f}"
-    except (ValueError, TypeError):
-        return default
+    return bakery_cfg.format_currency(value, default=default)
 
 def build_receipt_rows_html(order_items):
     """Render parsed order items as email-safe HTML table rows."""
@@ -1249,12 +1224,7 @@ def home():
         if now_ny > deadline_dt and str(settings.get('Store Status', '')).strip() != 'Closed':
             settings['Store Status'] = 'Pre-Order'
         is_pre_order = str(settings.get('Store Status', '')).strip().lower() == 'pre-order'
-        for key, set_key in [('window_list', 'Pickup Windows'), ('dc_window_list', 'DC Pickup Windows'), 
-                             ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
-            if is_pre_order:
-                settings[key] = []
-            elif settings.get(set_key):
-                settings[key] = [w.strip() for w in settings[set_key].split(',')]
+        bakery_cfg.populate_pickup_windows(settings, hide_windows=is_pre_order)
         return render_template('index.html', items=visible_items, details=settings)
     except Exception as e:
         print(f"Home Page Error: {e}")
@@ -1529,9 +1499,7 @@ def early_access():
         now_ny = datetime.now(ZoneInfo('America/New_York'))
         settings['Formatted Bake Date'], settings['Formatted Deadline'], settings['Store Status'] = f"{bake_dt.strftime('%B')} {bake_dt.day}", deadline_text, 'Open'
         apply_special_delivery_context(settings, now_ny)
-        for key, set_key in [('window_list', 'Pickup Windows'), ('dc_window_list', 'DC Pickup Windows'), 
-                             ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
-            if settings.get(set_key): settings[key] = [w.strip() for w in settings[set_key].split(',')]
+        bakery_cfg.populate_pickup_windows(settings)
         return render_template('index.html', items=visible_items, details=settings)
     except Exception as e:
         print(f"Early Access Error: {e}")
@@ -1550,12 +1518,10 @@ def vip():
         addon_items = [i for i in all_active if is_vip_addon_item(i)]
         settings = get_settings_dict(sheet)
         bake_dt, _, _ = get_bake_settings(settings_dict=settings)
-        now_ny = datetime.now(ZoneInfo('America/New_York'))
+        now_ny = datetime.now(bakery_cfg.NY_TZ)
         settings['Next Bake Date'] = f"{bake_dt.strftime('%B')} {bake_dt.day}"
         apply_special_delivery_context(settings, now_ny, is_vip=True)
-        for key, set_key in [('window_list', 'Pickup Windows'), ('dc_window_list', 'DC Pickup Windows'), 
-                             ('wws_window_list', 'WWS (Pickup) Info'), ('woodmont_window_list', '8001 Woodmont (Front desk delivery)')]:
-            if settings.get(set_key): settings[key] = [w.strip() for w in settings[set_key].split(',')]
+        bakery_cfg.populate_pickup_windows(settings)
         return render_template('vip.html', items=items, addon_items=addon_items, details=settings)
     except Exception as e:
         print(f"VIP Page Error: {e}")

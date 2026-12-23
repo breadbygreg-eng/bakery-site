@@ -19,33 +19,31 @@ import json
 import os
 import re
 import socket
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 
-# --- CONSTANTS ---
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bakery_config as cfg
+
+# --- CONSTANTS (re-exported from bakery_config for compatibility) ---
 BREVO_API_BASE = "https://api.brevo.com/v3"
-SENDER_NAME = "Aiara Bakery"
-SENDER_EMAIL = "greg@aiarabakery.com"
-OWNER_EMAIL = "greg@aiarabakery.com"
-ZELLE_EMAIL = "breadbygreg@gmail.com"
-CLUB_NAME = "VIP Bread Club"
-SITE_URL = "https://aiarabakery.com"
-VIP_URL = "https://aiarabakery.com/vip"
-VENMO_URL = "https://venmo.com/aiarabakery"
+SENDER_NAME = cfg.SENDER_NAME
+SENDER_EMAIL = cfg.SENDER_EMAIL
+OWNER_EMAIL = cfg.OWNER_EMAIL
+ZELLE_EMAIL = cfg.ZELLE_EMAIL
+CLUB_NAME = cfg.CLUB_NAME
+SITE_URL = cfg.SITE_URL
+VIP_URL = cfg.VIP_URL
+VENMO_URL = cfg.VENMO_URL
 
 LIST_REGULAR = int(os.environ.get("BREVO_LIST_REGULAR", "2"))
 LIST_VIP_ACTIVE = int(os.environ.get("BREVO_LIST_VIP", "3"))
 LIST_VIP_ALL = int(os.environ.get("BREVO_LIST_VIP_ALL", "4"))
 
-PREORDER_DETAILS_MARKER = "TBD (Pre-Order)"
-
-LOGISTICS_SETTING_KEYS = {
-    "Clarksburg Resident (Pickup)": "Pickup Windows",
-    "Washington, DC 29th St NW": "DC Pickup Windows",
-    "WWS (Pickup)": "WWS (Pickup) Info",
-    "8001 Woodmont (Front desk delivery)": "8001 Woodmont (Front desk delivery)",
-}
+PREORDER_DETAILS_MARKER = cfg.PREORDER_DETAILS_MARKER
+LOGISTICS_SETTING_KEYS = cfg.LOGISTICS_SETTING_KEYS
 
 KNOWN_GOOD_DOMAINS = {
     "gmail.com", "googlemail.com", "yahoo.com", "hotmail.com", "outlook.com",
@@ -248,10 +246,11 @@ def compute_sync_plan(sheet_subscribers, sheet_vips, brevo_contacts):
                     return
             new_contacts.append({"email": email, "name": name, "listIds": sorted(set(list_ids))})
 
-    # 1. Regular subscribers (`Subscribers` sheet: columns Timestamp, Email, Status)
+    # 1. Regular subscribers (`Subscribers` sheet: columns Timestamp, Email/Phone, Status)
     for row in sheet_subscribers:
         email = (
-            row.get("Email")
+            row.get("Email/Phone")
+            or row.get("Email")
             or row.get("Email Address")
             or row.get("email")
             or row.get("Contact")
@@ -513,27 +512,16 @@ def format_short_date(dt):
 
 
 def format_price(val):
-    try:
-        num = float(str(val).replace("$", "").strip())
-        return f"${num:,.2f}"
-    except Exception:
-        s = str(val).strip()
-        return s if s.startswith("$") else f"${s}"
+    return cfg.format_price(val)
 
 
 def build_pickup_items(settings):
     """Build clean pickup/delivery schedule bullet items from Google Sheet Settings."""
     rows = []
-    mapping = [
-        ("WWS Pickup", settings.get("WWS (Pickup) Info")),
-        ("8001 Woodmont (Front Desk Delivery)", settings.get("8001 Woodmont (Front desk delivery)")),
-        ("Washington, DC (29th St NW)", settings.get("DC Pickup Windows")),
-        ("Clarksburg Pickup", settings.get("Pickup Windows")),
-    ]
-    for label, value in mapping:
-        text = str(value or "").strip()
+    for loc in cfg.EMAIL_PICKUP_LOCATIONS:
+        text = str((settings or {}).get(loc["setting_key"]) or "").strip()
         if text:
-            rows.append((label, text))
+            rows.append((loc["email_label"], text))
     return rows
 
 
@@ -561,16 +549,16 @@ def render_vip_email_html(bake_dt, deadline_dt, menu_items, settings, is_monthly
         desc = escape(str(item.get("Description", "")).strip())
         tasting_html = f'<span style="display:block;font-size:0.88rem;color:#3d3530;margin-top:4px;">{tasting}</span>' if tasting else ""
         desc_html = f'<span class="item-desc">{("Ingredients: " + desc) if tasting and desc else desc}</span>' if desc else ""
-        if vip_flag in ("add-on", "addon", "special", "extra"):
+        if cfg.is_vip_addon_item(item):
             price = escape(format_price(item.get("Price", "")))
             addon_rows.append(
                 f'<tr><td style="padding-right: 12px;"><strong>{name}</strong>{tasting_html}{desc_html}</td>'
                 f'<td align="right"><span class="tag-addon">{price} Add-on</span></td></tr>'
             )
-        elif "multi-grain" in name.lower():
+        elif cfg.has_multigrain_upgrade(name):
             premium_rows.append(
                 f'<tr><td style="padding-right: 12px;"><strong>{name}</strong>{tasting_html}{desc_html}</td>'
-                f'<td align="right"><span class="tag-upgrade">+$4.00 VIP Upgrade</span></td></tr>'
+                f'<td align="right"><span class="tag-upgrade">+${cfg.MULTIGRAIN_UPGRADE_FEE:.2f} VIP Upgrade</span></td></tr>'
             )
         else:
             included_rows.append(
@@ -1126,12 +1114,7 @@ def render_audit_report_html(bake_date_str, sync_results, flagged_contacts, crea
 # --- SHEET STATE HELPERS ---
 
 def parse_bake_date(bake_date_str):
-    for fmt in ("%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(str(bake_date_str).strip(), fmt).replace(tzinfo=ZoneInfo("America/New_York"))
-        except ValueError:
-            continue
-    return None
+    return cfg.parse_sheet_date(bake_date_str)
 
 
 def upsert_setting_value(settings_ws, setting_name, value):
@@ -1218,7 +1201,7 @@ def run_weekly_pipeline(sheet, force=False, sync_only=False, api_key=None):
                         "sync": sync_results,
                     }
 
-    deadline_dt = (bake_dt - timedelta(days=2)).replace(hour=20, minute=0, second=0, microsecond=0)
+    deadline_dt, _ = cfg.compute_bake_deadline(bake_dt)
     menu_items = sheet.worksheet("Menu").get_all_records()
 
     # First bake of the month (day 1-7) triggers Monthly VIP Dues (List 4) + Subscription Push (List 2 excl 4) once per month
